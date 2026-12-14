@@ -1,6 +1,7 @@
 import type { Grade } from "@/lib/curriculum";
 import { Breadcrumb } from "@/components/breadcrumb";
 import { Container } from "@/components/container";
+import { IceFactoryLink } from "@/components/ice-factory-link";
 import { MapGameLink } from "@/components/map-game-link";
 import { OldTownMatchLink } from "@/components/old-town-match-link";
 import { PlaceMatchLink } from "@/components/place-match-link";
@@ -62,9 +63,10 @@ export function GradeView({ grade }: { grade: Grade }) {
           <div>
             <h2 className="text-lg font-bold">溫習遊戲</h2>
             <p className="mt-1 text-sm text-slate-600 dark:text-slate-300">
-              單元一至三共用三個遊戲：先認18區，再配對維多利亞港兩岸的舊市區，然後以衝鋒隊溫習土地利用。
+              可玩全新「極地漁廠大亨」總溫習（單元一至五），或練習香港18區、舊市區配對與地理溫習衝鋒隊。
             </p>
           </div>
+          <IceFactoryLink grade="s1" />
           <MapGameLink />
           <OldTownMatchLink />
           <SquadGameLink />
@@ -74,9 +76,10 @@ export function GradeView({ grade }: { grade: Grade }) {
           <div>
             <h2 className="text-lg font-bold">溫習遊戲</h2>
             <p className="mt-1 text-sm text-slate-600 dark:text-slate-300">
-              單元一至三共用兩個遊戲：先在世界地圖配對國家，再按掣開啟雲階問答塔。
+              可玩全新「極地漁廠大亨」總溫習（單元一至五），或練習工業帶國家配對與雲階問答塔。
             </p>
           </div>
+          <IceFactoryLink grade="s2" />
           <PlaceMatchLink />
           <SkyQuizLink />
         </div>
