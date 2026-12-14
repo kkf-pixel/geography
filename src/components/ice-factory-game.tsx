@@ -13,15 +13,27 @@ import {
   RotateCcw,
   Snowflake,
   Sparkles,
+  Star,
+  Store,
   Swords,
   Trophy,
   Volume2,
   VolumeX,
+  X,
   XCircle,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { GradeId } from "@/lib/curriculum";
-import { getQuizConfig, getWeaponTier, SAVE_KEY_PREFIX, UPGRADE_DEFS, ZONE_DEFS } from "@/lib/ice-factory/config";
+import {
+  createEmptyShopLevels,
+  getQuizConfig,
+  getShopItemCost,
+  getWeaponTier,
+  SAVE_KEY_PREFIX,
+  SHOP_ITEMS,
+  UPGRADE_DEFS,
+  ZONE_DEFS,
+} from "@/lib/ice-factory/config";
 import { IceFactoryEngine } from "@/lib/ice-factory/engine";
 import { pickNextQuestion } from "@/lib/ice-factory/quiz-picker";
 import { soundManager } from "@/lib/ice-factory/sound";
@@ -30,6 +42,7 @@ import type {
   HudSnapshot,
   MissedRecord,
   SavedGameProgress,
+  ShopItemDef,
   UnitNumber,
   UpgradeDef,
 } from "@/lib/ice-factory/types";
@@ -49,7 +62,7 @@ function readSavedProgress(grade: GradeId): SavedGameProgress | null {
     const raw = localStorage.getItem(`${SAVE_KEY_PREFIX}${grade}`);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as SavedGameProgress;
-    if (parsed && parsed.version === 2 && parsed.grade === grade) {
+    if (parsed && parsed.version === 3 && parsed.grade === grade) {
       return parsed;
     }
   } catch {
@@ -81,6 +94,8 @@ const INITIAL_HUD: HudSnapshot = {
   carryingFish: 0,
   carryingSteaks: 0,
   carryingSoups: 0,
+  carryingZoneMat: 0,
+  carryingZoneMatName: "原料",
   carryingCash: 0,
   carryCap: 6,
   weaponLevel: 1,
@@ -90,14 +105,19 @@ const INITIAL_HUD: HudSnapshot = {
   unlockedZones: [1],
   currentZone: 1,
   zoneCashWaiting: {},
+  zoneCashFull: {},
   victoryReached: false,
   feverRemaining: 0,
   crateActive: false,
   crateTimer: 0,
-  nextUpgradeHint: "防墜木欄 ($80)",
+  nextUpgradeHint: "防墜木欄 ($120)",
   correctCount: 0,
   wrongCount: 0,
   elapsedSec: 0,
+  shopLevels: createEmptyShopLevels(),
+  empireStars: 0,
+  prestigeCount: 0,
+  canAffordShopItem: false,
 };
 
 export function IceFactoryGame({ grade }: { grade: GradeId }) {
@@ -113,11 +133,12 @@ export function IceFactoryGame({ grade }: { grade: GradeId }) {
   const [muted, setMuted] = useState(false);
   const [expanded, setExpanded] = useState(false);
 
-  // Quiz & review state
+  // Quiz, shop & review state
   const [activeQuiz, setActiveQuiz] = useState<ActiveQuizTrigger | null>(null);
   const [selectedChoice, setSelectedChoice] = useState<number | null>(null);
   const [missedList, setMissedList] = useState<MissedRecord[]>([]);
   const [showReviewModal, setShowReviewModal] = useState(false);
+  const [showShopModal, setShowShopModal] = useState(false);
   const [endlessMode, setEndlessMode] = useState(false);
 
   // Refs synced with engine callbacks (avoid recreating engine on React state changes)
@@ -155,12 +176,15 @@ export function IceFactoryGame({ grade }: { grade: GradeId }) {
     if (!engine) return;
     const snap = engine.exportState();
     const payload: SavedGameProgress = {
-      version: 2,
+      version: 3,
       grade,
       selectedUnits: selectedUnitsRef.current,
       cash: snap.cash,
       unlocked: snap.unlocked,
       weaponLevel: snap.weaponLevel,
+      shopLevels: snap.shopLevels,
+      empireStars: snap.empireStars,
+      prestigeCount: snap.prestigeCount,
       correctCount: engine.correctCount,
       wrongCount: engine.wrongCount,
       elapsedSec: snap.elapsedSec,
@@ -196,6 +220,7 @@ export function IceFactoryGame({ grade }: { grade: GradeId }) {
       onTriggerUpgradeQuiz: (upgrade: UpgradeDef) => {
         const picked = drawQuestion();
         setSelectedChoice(null);
+        setShowShopModal(false);
         setActiveQuiz({
           kind: "upgrade",
           upgrade,
@@ -208,9 +233,23 @@ export function IceFactoryGame({ grade }: { grade: GradeId }) {
         const curLv = engineRef.current?.weaponLevel ?? 1;
         const nextWeapon = curLv < 7 ? getWeaponTier(curLv + 1) : null;
         setSelectedChoice(null);
+        setShowShopModal(false);
         setActiveQuiz({
           kind: "weapon",
           nextWeapon,
+          question: picked.question,
+          shuffledOptions: picked.shuffledOptions,
+        });
+      },
+      onTriggerShopQuiz: (shopItem: ShopItemDef, cost: number, nextLevel: number) => {
+        const picked = drawQuestion();
+        setSelectedChoice(null);
+        setShowShopModal(false);
+        setActiveQuiz({
+          kind: "shop",
+          shopItem,
+          cost,
+          nextLevel,
           question: picked.question,
           shuffledOptions: picked.shuffledOptions,
         });
@@ -236,6 +275,9 @@ export function IceFactoryGame({ grade }: { grade: GradeId }) {
         cash: s.cash,
         unlocked: s.unlocked,
         weaponLevel: s.weaponLevel,
+        shopLevels: s.shopLevels,
+        empireStars: s.empireStars,
+        prestigeCount: s.prestigeCount,
         elapsedSec: s.elapsedSec,
         victoryReached: s.victoryReached,
         correctCount: s.correctCount,
@@ -284,6 +326,7 @@ export function IceFactoryGame({ grade }: { grade: GradeId }) {
     setMissedList([]);
     setEndlessMode(false);
     setShowReviewModal(false);
+    setShowShopModal(false);
     setActiveQuiz(null);
     setHud(INITIAL_HUD);
     setPhase("playing");
@@ -354,6 +397,8 @@ export function IceFactoryGame({ grade }: { grade: GradeId }) {
           setShowReviewModal(true);
           return;
         }
+      } else if (trigger.kind === "shop") {
+        engine.resolveShopQuiz(trigger.shopItem, trigger.cost, isCorrect);
       } else {
         engine.resolveWeaponQuiz(isCorrect);
       }
@@ -567,6 +612,17 @@ export function IceFactoryGame({ grade }: { grade: GradeId }) {
             <Trophy className="size-3.5 text-amber-400" aria-hidden="true" />
             {hud.unlockedCount}/{hud.totalUpgrades}
           </span>
+          {hud.empireStars > 0 ? (
+            <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/20 px-2.5 py-1 text-xs font-bold text-amber-300 ring-1 ring-amber-400/50">
+              <Star className="size-3.5 fill-amber-400 text-amber-400" aria-hidden="true" />
+              ×{hud.empireStars}
+            </span>
+          ) : null}
+          {hud.prestigeCount > 0 ? (
+            <span className="inline-flex items-center rounded-full bg-fuchsia-500/20 px-2.5 py-1 text-xs font-bold text-fuchsia-200 ring-1 ring-fuchsia-400/40">
+              第 {hud.prestigeCount + 1} 周目 (+{hud.prestigeCount * 50}%)
+            </span>
+          ) : null}
           {hud.feverRemaining > 0 ? (
             <span className="inline-flex animate-pulse items-center gap-1 rounded-full bg-amber-500/25 px-2.5 py-1 text-xs font-bold text-amber-200 ring-1 ring-amber-400">
               <Sparkles className="size-3.5" aria-hidden="true" />
@@ -585,9 +641,27 @@ export function IceFactoryGame({ grade }: { grade: GradeId }) {
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
-          <span className="hidden rounded-full bg-slate-800 px-2.5 py-1 text-xs text-slate-300 md:inline-flex">
+          <span className="hidden rounded-full bg-slate-800 px-2.5 py-1 text-xs text-slate-300 lg:inline-flex">
             目標：{hud.nextUpgradeHint}
           </span>
+          <button
+            type="button"
+            onClick={() => {
+              engineRef.current?.setPaused(true);
+              setShowShopModal(true);
+            }}
+            className={`relative inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-bold transition ${
+              hud.canAffordShopItem
+                ? "bg-amber-400 text-slate-950 shadow hover:bg-amber-300"
+                : "bg-slate-800 text-slate-200 hover:bg-slate-700"
+            }`}
+          >
+            <Store className="size-3.5" aria-hidden="true" />
+            強化商店
+            {hud.canAffordShopItem ? (
+              <span className="size-2 rounded-full bg-emerald-600" aria-hidden="true" />
+            ) : null}
+          </button>
           <button
             type="button"
             onClick={handleOpenReview}
@@ -622,6 +696,7 @@ export function IceFactoryGame({ grade }: { grade: GradeId }) {
           const unlocked = hud.unlockedZones.includes(z.id);
           const active = hud.currentZone === z.id;
           const cashWaiting = hud.zoneCashWaiting[z.id] ?? 0;
+          const cashFull = Boolean(hud.zoneCashFull[z.id]);
           return (
             <button
               key={z.id}
@@ -637,7 +712,9 @@ export function IceFactoryGame({ grade }: { grade: GradeId }) {
               }`}
             >
               {unlocked ? z.shortName : `🔒 ${z.id}區`}
-              {unlocked && cashWaiting > 0 ? (
+              {unlocked && cashFull ? (
+                <span className="rounded bg-amber-400 px-1 text-[9px] font-black text-slate-950">滿</span>
+              ) : unlocked && cashWaiting > 0 ? (
                 <span className="size-2 rounded-full bg-emerald-400" aria-label="有待收現金" />
               ) : null}
             </button>
@@ -649,8 +726,9 @@ export function IceFactoryGame({ grade }: { grade: GradeId }) {
             type="button"
             onClick={() => engineRef.current?.collectAllWaitingCash()}
             className="ml-auto inline-flex shrink-0 items-center gap-1 rounded-full bg-emerald-500 px-3 py-1 text-[11px] font-bold text-slate-950 shadow hover:bg-emerald-400"
+            title="親自行過去收錢可拎 100%，快遞收鈔收 10% 運費"
           >
-            💵 一鍵收鈔 (${hud.carryingCash.toLocaleString()})
+            🚚 快遞收鈔 (${Math.round(hud.carryingCash * 0.9).toLocaleString()} · -10%)
           </button>
         ) : null}
       </div>
@@ -669,14 +747,143 @@ export function IceFactoryGame({ grade }: { grade: GradeId }) {
         {/* Subtle Bottom Status Strip */}
         <div className="pointer-events-none absolute right-3 bottom-3 left-3 flex flex-wrap items-end justify-between gap-2">
           <div className="rounded-xl bg-slate-950/75 px-3 py-1.5 text-xs font-medium text-slate-100 backdrop-blur-sm">
-            背包：{hud.carryingFish} 魚 · {hud.carryingSteaks} 魚柳（上限 {hud.carryCap}）
-            {hud.carryingCash > 0 ? ` ｜ 地上待收現金 $${hud.carryingCash}` : ""}
+            背包：{hud.carryingFish} 魚 · {hud.carryingSteaks} 魚柳
+            {hud.carryingZoneMat > 0 ? ` · ${hud.carryingZoneMat} ${hud.carryingZoneMatName}` : ""}
+            （上限 {hud.carryCap}）
+            {hud.carryingCash > 0 ? ` ｜ 地上待收 $${hud.carryingCash.toLocaleString()}` : ""}
           </div>
           <div className="rounded-xl bg-slate-950/70 px-3 py-1.5 text-[11px] text-slate-300 backdrop-blur-sm">
-            按住拖曳／WASD 移動 · 踩綠色升級格答題
+            行近各區發光晶礦自動採集 · 交去設施賺獎金 · 按「強化商店」持續消費
           </div>
         </div>
       </div>
+
+      {/* ==================== POLAR UPGRADE SHOP MODAL ==================== */}
+      {showShopModal && !activeQuiz ? (
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="absolute inset-0 z-30 flex items-center justify-center bg-slate-950/75 p-3 backdrop-blur-sm sm:p-5"
+        >
+          <div className="max-h-[92%] w-full max-w-2xl overflow-y-auto rounded-3xl border border-slate-200 bg-white p-5 shadow-2xl sm:p-6 dark:border-slate-700 dark:bg-slate-900">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <p className="font-display text-xs font-bold tracking-[0.16em] text-amber-600 dark:text-amber-300">
+                  POLAR UPGRADE SHOP · 持續強化與後期消費
+                </p>
+                <h2 className="mt-1 text-xl font-bold text-slate-900 sm:text-2xl dark:text-white">
+                  🏪 極地強化商店
+                </h2>
+                <p className="mt-1 text-xs text-slate-600 dark:text-slate-300">
+                  現有現金：<strong className="text-emerald-600 dark:text-emerald-400">${hud.cash.toLocaleString()}</strong> · 購買強化項目答 1 題即生效，無限疊加！
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowShopModal(false);
+                  engineRef.current?.setPaused(false);
+                }}
+                className="grid size-9 place-items-center rounded-full bg-slate-100 text-slate-700 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-200"
+                aria-label="關閉商店"
+              >
+                <X className="size-5" />
+              </button>
+            </div>
+
+            <div className="mt-4 grid gap-3 sm:grid-cols-2">
+              {SHOP_ITEMS.map((item) => {
+                const lv = hud.shopLevels[item.id] ?? 0;
+                const cost = getShopItemCost(item, lv);
+                const lockedByVictory = Boolean(item.requiresVictory && !hud.victoryReached);
+                const canAfford = !lockedByVictory && hud.cash >= cost;
+                const iconEmoji: Record<typeof item.icon, string> = {
+                  sword: "⚔️",
+                  boots: "🥾",
+                  crew: "👷",
+                  brand: "💰",
+                  firework: "🎆",
+                  star: "🌟",
+                };
+
+                return (
+                  <div
+                    key={item.id}
+                    className={`flex flex-col justify-between rounded-2xl border p-4 ${
+                      lockedByVictory
+                        ? "border-slate-200 bg-slate-100/60 opacity-70 dark:border-slate-800 dark:bg-slate-900/50"
+                        : "border-slate-200 bg-slate-50/90 dark:border-slate-700 dark:bg-slate-800/60"
+                    }`}
+                  >
+                    <div>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-sm font-bold text-slate-900 dark:text-white">
+                          {iconEmoji[item.icon]} {item.name}
+                        </span>
+                        <span className="rounded-full bg-slate-200 px-2 py-0.5 text-[11px] font-bold text-slate-700 dark:bg-slate-700 dark:text-slate-200">
+                          {item.id === "auroraShow" ? `已放 ${lv} 次` : `Lv.${lv}`}
+                        </span>
+                      </div>
+                      <p className="mt-1.5 text-xs leading-relaxed text-slate-600 dark:text-slate-300">
+                        {item.description}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={!canAfford}
+                      onClick={() => {
+                        if (!item.requiresQuiz) {
+                          setShowShopModal(false);
+                          engineRef.current?.setPaused(false);
+                        }
+                        engineRef.current?.requestShopPurchase(item.id);
+                      }}
+                      className={`mt-3 inline-flex min-h-10 w-full items-center justify-center gap-1.5 rounded-full px-4 text-xs font-bold transition ${
+                        lockedByVictory
+                          ? "cursor-not-allowed bg-slate-300 text-slate-600 dark:bg-slate-800 dark:text-slate-500"
+                          : canAfford
+                            ? "bg-emerald-600 text-white hover:bg-emerald-500"
+                            : "cursor-not-allowed bg-slate-200 text-slate-500 dark:bg-slate-700 dark:text-slate-400"
+                      }`}
+                    >
+                      {lockedByVictory
+                        ? "🔒 需先完成八區竣工慶典"
+                        : `${item.requiresQuiz ? "答題購買" : "立即施放"} · $${cost.toLocaleString()}`}
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Prestige New Game+ card after completing Zone 8 */}
+            {hud.victoryReached ? (
+              <div className="mt-4 rounded-2xl border border-fuchsia-300 bg-fuchsia-50/90 p-4 dark:border-fuchsia-700/70 dark:bg-fuchsia-950/30">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <p className="text-sm font-bold text-fuchsia-900 dark:text-fuchsia-200">
+                      🔄 傳奇重開（New Game+ · 第 {hud.prestigeCount + 2} 周目）
+                    </p>
+                    <p className="mt-0.5 text-xs text-fuchsia-800/90 dark:text-fuchsia-300">
+                      保留已鑄造的帝國星章（★{hud.empireStars}）與答題紀錄，永久獲得 <strong>+50% 全廠收益加成</strong>，從一區重新挑戰全題庫！
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowShopModal(false);
+                      engineRef.current?.triggerPrestigeReset();
+                      engineRef.current?.setPaused(false);
+                    }}
+                    className="press rounded-full bg-fuchsia-600 px-4 py-2 text-xs font-bold text-white hover:bg-fuchsia-500"
+                  >
+                    立即開啟新周目
+                  </button>
+                </div>
+              </div>
+            ) : null}
+          </div>
+        </div>
+      ) : null}
 
       {/* ==================== QUIZ MODAL OVERLAY ==================== */}
       {activeQuiz ? (
@@ -692,14 +899,19 @@ export function IceFactoryGame({ grade }: { grade: GradeId }) {
               {activeQuiz.kind === "upgrade" ? (
                 <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-100 px-3 py-1 text-xs font-bold text-emerald-800 dark:bg-emerald-500/20 dark:text-emerald-200">
                   <Coins className="size-3.5" aria-hidden="true" />
-                  升級挑戰：{activeQuiz.upgrade.name}（${activeQuiz.upgrade.cost}）
+                  升級挑戰：{activeQuiz.upgrade.name}（${activeQuiz.upgrade.cost.toLocaleString()}）
+                </span>
+              ) : activeQuiz.kind === "shop" ? (
+                <span className="inline-flex items-center gap-1.5 rounded-full bg-indigo-100 px-3 py-1 text-xs font-bold text-indigo-800 dark:bg-indigo-500/20 dark:text-indigo-200">
+                  <Store className="size-3.5" aria-hidden="true" />
+                  強化商店：{activeQuiz.shopItem.name} Lv.{activeQuiz.nextLevel}（${activeQuiz.cost.toLocaleString()}）
                 </span>
               ) : (
                 <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-100 px-3 py-1 text-xs font-bold text-amber-800 dark:bg-amber-500/20 dark:text-amber-200">
                   <Swords className="size-3.5" aria-hidden="true" />
                   {activeQuiz.nextWeapon
                     ? `武器補給箱：進化至 ${activeQuiz.nextWeapon.name}`
-                    : "武器補給箱：雙倍金幣狂熱 22 秒"}
+                    : "武器補給箱：雙倍金幣狂熱 25 秒"}
                 </span>
               )}
               <span className="rounded-full bg-slate-100 px-2.5 py-1 text-xs font-semibold text-slate-600 dark:bg-slate-800 dark:text-slate-300">
@@ -777,12 +989,16 @@ export function IceFactoryGame({ grade }: { grade: GradeId }) {
                   {isChosenCorrect
                     ? activeQuiz.kind === "upgrade"
                       ? `答啱咗！立即完成升級：${activeQuiz.upgrade.name}`
-                      : activeQuiz.nextWeapon
-                        ? `答啱咗！武器進化：${activeQuiz.nextWeapon.name}`
-                        : "答啱咗！觸發雙倍金幣狂熱 22 秒！"
+                      : activeQuiz.kind === "shop"
+                        ? `答啱咗！成功強化：${activeQuiz.shopItem.name} Lv.${activeQuiz.nextLevel}`
+                        : activeQuiz.nextWeapon
+                          ? `答啱咗！武器進化：${activeQuiz.nextWeapon.name}`
+                          : "答啱咗！觸發雙倍金幣狂熱 25 秒！"
                     : activeQuiz.kind === "upgrade"
-                      ? `答錯咗！將扣除 $${Math.max(5, Math.round(activeQuiz.upgrade.cost * 0.2))}（20% 手續費）並冷卻 5 秒，之後換新題再試。`
-                      : "答錯咗！武器補給箱消失（不扣金幣），睇清重點下次再搶！"}
+                      ? `答錯咗！將扣除 $${Math.max(5, Math.round(activeQuiz.upgrade.cost * 0.2)).toLocaleString()}（20% 手續費）並冷卻 5 秒，之後換新題再試。`
+                      : activeQuiz.kind === "shop"
+                        ? `答錯咗！扣除 $${Math.max(10, Math.round(activeQuiz.cost * 0.2)).toLocaleString()}（20% 手續費），睇清重點可以再挑戰！`
+                        : "答錯咗！武器補給箱消失（不扣金幣），睇清重點下次再搶！"}
                 </p>
                 <p className="mt-1.5 text-xs leading-relaxed text-slate-700 dark:text-slate-200">
                   <strong className="font-bold">筆記重點：</strong>

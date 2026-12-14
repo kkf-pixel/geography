@@ -1,7 +1,25 @@
-import { getWeaponTier, getZoneDef, UPGRADE_DEFS, ZONE_DEFS } from "./config";
+import {
+  createEmptyShopLevels,
+  getShopItemCost,
+  getWeaponTier,
+  getZoneDef,
+  SHOP_ITEMS,
+  UPGRADE_DEFS,
+  ZONE_DEFS,
+} from "./config";
 import { renderIceFactoryScene, type RenderZoneState } from "./renderer";
 import { soundManager } from "./sound";
-import type { HudSnapshot, UpgradeDef, UpgradeId, WeaponLevel, ZoneDef, ZoneNumber } from "./types";
+import type {
+  HudSnapshot,
+  ShopItemDef,
+  ShopItemId,
+  ShopLevels,
+  UpgradeDef,
+  UpgradeId,
+  WeaponLevel,
+  ZoneDef,
+  ZoneNumber,
+} from "./types";
 
 type IceSize = "small" | "medium" | "giant";
 
@@ -94,11 +112,16 @@ interface ZoneRuntime {
   cashPile: number;
   autoTimer: number;
   serveTimer: number;
+  nodeHp: number;
+  nodeMaxHp: number;
+  nodeRespawn: number;
+  nodeHitFlash: number;
 }
 
 export interface EngineCallbacks {
   onTriggerUpgradeQuiz: (upgrade: UpgradeDef) => void;
   onTriggerWeaponQuiz: () => void;
+  onTriggerShopQuiz: (item: ShopItemDef, cost: number, nextLevel: number) => void;
   onHudUpdate: (snapshot: HudSnapshot) => void;
   onSaveNeeded: () => void;
 }
@@ -107,12 +130,17 @@ export interface EngineExportState {
   cash: number;
   unlocked: UpgradeId[];
   weaponLevel: WeaponLevel;
+  shopLevels: ShopLevels;
+  empireStars: number;
+  prestigeCount: number;
   elapsedSec: number;
   victoryReached: boolean;
 }
 
 /**
- * 8-Zone 2.5D Isometric Canvas Engine for "極地漁廠大亨" (Polar Fishing Empire).
+ * 8-Zone Rebalanced 2.5D Isometric Canvas Engine for "極地漁廠大亨" (Polar Fishing Empire).
+ * Includes per-zone cash mat caps, courier fee on remote cash collection,
+ * infinite Polar Shop money sinks, Aurora Fireworks show, Empire Stars, and Prestige NG+.
  */
 export class IceFactoryEngine {
   private canvas: HTMLCanvasElement;
@@ -134,8 +162,13 @@ export class IceFactoryEngine {
   public cash = 30;
   public unlocked = new Set<UpgradeId>();
   public weaponLevel: WeaponLevel = 1;
+  public shopLevels: ShopLevels = createEmptyShopLevels();
+  public empireStars = 0;
+  public prestigeCount = 0;
   public elapsedSec = 0;
   private feverRemaining = 0;
+  private fireworksTimer = 0;
+  private fireworkPulse = 0;
 
   // Player state
   private player = {
@@ -147,6 +180,8 @@ export class IceFactoryEngine {
     carryingFish: 0,
     carryingSteaks: 0,
     carryingSoups: 0,
+    carryingZoneMat: 0,
+    carryingZoneMatZone: 2 as ZoneNumber,
     swingPhase: 0,
     hitCooldown: 0,
     walkCycle: 0,
@@ -193,7 +228,7 @@ export class IceFactoryEngine {
 
   // Timers
   private iceSpawnTimer = 0.6;
-  private crateSpawnTimer = 28;
+  private crateSpawnTimer = 30;
   private padCooldowns = new Map<UpgradeId, number>();
 
   // Bound event listeners
@@ -213,17 +248,7 @@ export class IceFactoryEngine {
     this.ctx = context;
     this.callbacks = callbacks;
 
-    for (const z of ZONE_DEFS) {
-      this.zoneState.set(z.id, {
-        inputBuffer: 0,
-        cookProgress: 0,
-        counterStock: 0,
-        cashPile: 0,
-        autoTimer: 0,
-        serveTimer: 0,
-      });
-    }
-
+    this.resetZoneStates();
     this.initVillagers();
     this.seedInitialIce();
 
@@ -245,10 +270,32 @@ export class IceFactoryEngine {
     this.resize();
   }
 
+  private resetZoneStates() {
+    this.zoneState.clear();
+    for (const z of ZONE_DEFS) {
+      const hp = z.resourceHp ?? 0;
+      this.zoneState.set(z.id, {
+        inputBuffer: 0,
+        cookProgress: 0,
+        counterStock: 0,
+        cashPile: 0,
+        autoTimer: 0,
+        serveTimer: 0,
+        nodeHp: hp,
+        nodeMaxHp: hp,
+        nodeRespawn: 0,
+        nodeHitFlash: 0,
+      });
+    }
+  }
+
   public loadState(saved: {
     cash: number;
     unlocked: UpgradeId[];
     weaponLevel: WeaponLevel;
+    shopLevels?: ShopLevels;
+    empireStars?: number;
+    prestigeCount?: number;
     elapsedSec: number;
     victoryReached: boolean;
     correctCount: number;
@@ -257,6 +304,9 @@ export class IceFactoryEngine {
     this.cash = saved.cash;
     this.unlocked = new Set(saved.unlocked);
     this.weaponLevel = saved.weaponLevel;
+    this.shopLevels = { ...createEmptyShopLevels(), ...(saved.shopLevels ?? {}) };
+    this.empireStars = saved.empireStars ?? 0;
+    this.prestigeCount = saved.prestigeCount ?? 0;
     this.elapsedSec = saved.elapsedSec;
     this.victoryReached = saved.victoryReached;
     this.correctCount = saved.correctCount;
@@ -270,6 +320,9 @@ export class IceFactoryEngine {
       cash: this.cash,
       unlocked: Array.from(this.unlocked),
       weaponLevel: this.weaponLevel,
+      shopLevels: { ...this.shopLevels },
+      empireStars: this.empireStars,
+      prestigeCount: this.prestigeCount,
       elapsedSec: this.elapsedSec,
       victoryReached: this.victoryReached,
     };
@@ -334,6 +387,37 @@ export class IceFactoryEngine {
     return this.unlocked.has(def.unlockUpgrade);
   }
 
+  private getGlobalPriceMultiplier(): number {
+    const brandBonus = 1 + this.shopLevels.brandBoost * 0.15;
+    const prestigeBonus = 1 + this.prestigeCount * 0.5;
+    const feverBonus = this.feverRemaining > 0 ? 2 : 1;
+    return brandBonus * prestigeBonus * feverBonus;
+  }
+
+  private getZoneUnitPrice(z: ZoneDef): number {
+    const hasMega =
+      z.id === 1
+        ? this.unlocked.has("speedCap")
+        : z.megaUpgrade
+          ? this.unlocked.has(z.megaUpgrade)
+          : false;
+    const rawBase = hasMega ? z.megaPrice : z.basePrice;
+    return Math.round(rawBase * this.getGlobalPriceMultiplier());
+  }
+
+  /** Cash mat cap (12 sales worth) so players actively patrol & collect instead of passive AFK overflow */
+  private getZoneCashCap(z: ZoneDef): number {
+    const hasMega =
+      z.id === 1
+        ? this.unlocked.has("speedCap")
+        : z.megaUpgrade
+          ? this.unlocked.has(z.megaUpgrade)
+          : false;
+    const rawBase = hasMega ? z.megaPrice : z.basePrice;
+    const brandAndPrestige = (1 + this.shopLevels.brandBoost * 0.15) * (1 + this.prestigeCount * 0.5);
+    return Math.round(rawBase * brandAndPrestige * 12);
+  }
+
   public teleportToZone(zoneId: ZoneNumber) {
     if (this.paused || !this.isZoneUnlocked(zoneId)) return;
     const z = getZoneDef(zoneId);
@@ -346,22 +430,181 @@ export class IceFactoryEngine {
     this.emitHud();
   }
 
+  /** Remote courier collection charges a 10% fee (walking to mats personally yields 100%!) */
   public collectAllWaitingCash() {
     if (this.paused) return;
-    let total = 0;
+    let gross = 0;
     for (const [, st] of this.zoneState.entries()) {
       if (st.cashPile > 0) {
-        total += st.cashPile;
+        gross += st.cashPile;
         st.cashPile = 0;
       }
     }
-    if (total > 0) {
-      this.cash += total;
+    if (gross > 0) {
+      const net = Math.max(1, Math.round(gross * 0.9));
+      this.cash += net;
       soundManager.playCash();
       this.spawnBurst(this.player.wx, this.player.wy, 16, "#22c55e");
-      this.addFloatingText(this.player.wx, this.player.wy, 1.4, `全廠收鈔 +$${total}！`, "#16a34a");
+      this.addFloatingText(
+        this.player.wx,
+        this.player.wy,
+        1.45,
+        `快遞收鈔 +$${net.toLocaleString()} (-10% 運費)`,
+        "#16a34a"
+      );
       this.emitHud();
     }
+  }
+
+  /** Purchase a Polar Shop item (triggers quiz if requiresQuiz, or fires immediately for Aurora Fireworks!) */
+  public requestShopPurchase(itemId: ShopItemId) {
+    const item = SHOP_ITEMS.find((i) => i.id === itemId);
+    if (!item) return;
+    if (item.requiresVictory && !this.victoryReached) return;
+    const currentLv = this.shopLevels[itemId];
+    const cost = getShopItemCost(item, currentLv);
+    if (this.cash < cost) return;
+
+    if (!item.requiresQuiz) {
+      this.cash -= cost;
+      this.shopLevels[itemId] = currentLv + 1;
+      if (itemId === "auroraShow") {
+        this.feverRemaining = Math.max(this.feverRemaining, 30);
+        this.fireworksTimer = 5.5;
+        this.fireworkPulse = 0;
+        soundManager.playWeaponLevelUp();
+        this.launchFireworkBurst();
+        this.addFloatingText(
+          this.player.wx,
+          this.player.wy,
+          1.7,
+          "🎆 極光煙花慶典！雙倍金幣 30 秒！",
+          "#f59e0b"
+        );
+      }
+      this.emitHud();
+      this.callbacks.onSaveNeeded();
+      return;
+    }
+
+    this.setPaused(true);
+    this.callbacks.onTriggerShopQuiz(item, cost, currentLv + 1);
+  }
+
+  public resolveShopQuiz(item: ShopItemDef, cost: number, correct: boolean) {
+    if (correct) {
+      this.correctCount += 1;
+      this.cash = Math.max(0, this.cash - cost);
+      this.shopLevels[item.id] += 1;
+
+      if (item.id === "weaponForge") {
+        if (this.weaponLevel < 7) {
+          this.weaponLevel = (this.weaponLevel + 1) as WeaponLevel;
+          const tier = getWeaponTier(this.weaponLevel);
+          this.addFloatingText(this.player.wx, this.player.wy, 1.6, `武器鍛造進化：${tier.name}！`, "#0ea5e9");
+        } else {
+          this.addFloatingText(
+            this.player.wx,
+            this.player.wy,
+            1.6,
+            `武器鍛造 Lv.${this.shopLevels.weaponForge}（威力 +25%）！`,
+            "#0ea5e9"
+          );
+        }
+        soundManager.playWeaponLevelUp();
+      } else if (item.id === "snowBoots") {
+        soundManager.playUpgradeSuccess();
+        this.addFloatingText(
+          this.player.wx,
+          this.player.wy,
+          1.5,
+          `雪靴 Lv.${this.shopLevels.snowBoots}（跑速＋背包提升）！`,
+          "#16a34a"
+        );
+      } else if (item.id === "workerCrew") {
+        this.syncWorkers();
+        soundManager.playUpgradeSuccess();
+        this.addFloatingText(
+          this.player.wx,
+          this.player.wy,
+          1.5,
+          `破冰隊擴編（共 ${this.workers.length} 人 · 加速 +15%）！`,
+          "#16a34a"
+        );
+      } else if (item.id === "brandBoost") {
+        soundManager.playUpgradeSuccess();
+        this.addFloatingText(
+          this.player.wx,
+          this.player.wy,
+          1.5,
+          `品牌溢價 Lv.${this.shopLevels.brandBoost}（全廠 +15% 售價）！`,
+          "#f59e0b"
+        );
+      } else if (item.id === "empireStar") {
+        this.empireStars += 1;
+        this.fireworksTimer = 4.5;
+        soundManager.playWeaponLevelUp();
+        this.launchFireworkBurst();
+        this.addFloatingText(
+          this.player.wx,
+          this.player.wy,
+          1.75,
+          `🌟 榮譽帝國星章 ★${this.empireStars} 鑄造成功！`,
+          "#eab308"
+        );
+      }
+      this.spawnBurst(this.player.wx, this.player.wy, 22, "#facc15");
+    } else {
+      this.wrongCount += 1;
+      const penalty = Math.max(10, Math.round(cost * 0.2));
+      this.cash = Math.max(0, this.cash - penalty);
+      soundManager.playWrong();
+      this.spawnBurst(this.player.wx, this.player.wy, 10, "#ef4444");
+      this.addFloatingText(this.player.wx, this.player.wy, 1.35, `商店挑戰失敗 -$${penalty.toLocaleString()}`, "#ef4444");
+    }
+
+    this.emitHud();
+    this.callbacks.onSaveNeeded();
+  }
+
+  /** Prestige New Game+: keep Empire Stars & +50% permanent global revenue bonus, rebuild all 8 zones! */
+  public triggerPrestigeReset() {
+    if (!this.victoryReached) return;
+    this.prestigeCount += 1;
+    this.cash = 30;
+    this.unlocked.clear();
+    this.weaponLevel = 1;
+    this.shopLevels = createEmptyShopLevels();
+    this.victoryReached = false;
+    this.feverRemaining = 0;
+    this.fireworksTimer = 4.0;
+    this.tableRawFish = 0;
+    this.tableSteaks = 0;
+    this.beltSteaks = [];
+    this.groundFish = [];
+    this.workers = [];
+    this.crate = null;
+    this.padCooldowns.clear();
+    this.resetZoneStates();
+    this.seedInitialIce();
+    this.player.wx = 5.8;
+    this.player.wy = 5.4;
+    this.player.carryingFish = 0;
+    this.player.carryingSteaks = 0;
+    this.player.carryingSoups = 0;
+    this.player.carryingZoneMat = 0;
+    this.camX = 0;
+    this.camY = 0;
+    soundManager.playWeaponLevelUp();
+    this.addFloatingText(
+      5.8,
+      5.4,
+      1.8,
+      `🔄 傳奇第 ${this.prestigeCount + 1} 周目！永久收益 +${this.prestigeCount * 50}%！`,
+      "#f59e0b"
+    );
+    this.emitHud();
+    this.callbacks.onSaveNeeded();
   }
 
   public resolveUpgradeQuiz(upgrade: UpgradeDef, correct: boolean) {
@@ -374,6 +617,7 @@ export class IceFactoryEngine {
       this.unlocked.add(upgrade.id);
       if (upgrade.id === "grandFinish") {
         this.victoryReached = true;
+        this.fireworksTimer = 5.0;
       }
       this.syncWorkers();
       soundManager.playUpgradeSuccess();
@@ -381,13 +625,11 @@ export class IceFactoryEngine {
       this.spawnBurst(upgrade.wx, upgrade.wy, 16, "#facc15");
       this.addFloatingText(upgrade.wx, upgrade.wy, 1.4, `已解鎖：${upgrade.shortName}！`, "#16a34a");
 
-      // When unlocking a new zone gate, gently welcome & seed starter stock so the new zone immediately feels alive!
       const newlyOpenedZone = ZONE_DEFS.find((z) => z.unlockUpgrade === upgrade.id);
       if (newlyOpenedZone) {
         const st = this.zoneState.get(newlyOpenedZone.id);
-        if (st) st.inputBuffer += 4;
+        if (st) st.inputBuffer += 3; // Small starter batch; afterwards deliver fish or hire Auto-Chef!
         if (newlyOpenedZone.id === 5) {
-          // Teleport cleanly to Zone 5 so player sees the newly opened South Row immediately!
           this.player.wx = newlyOpenedZone.spawnX;
           this.player.wy = newlyOpenedZone.spawnY;
         }
@@ -399,7 +641,7 @@ export class IceFactoryEngine {
       this.padCooldowns.set(upgrade.id, 5.0);
       soundManager.playWrong();
       this.spawnBurst(upgrade.wx, upgrade.wy, 10, "#ef4444");
-      this.addFloatingText(upgrade.wx, upgrade.wy, 1.3, `-$${penalty} (冷卻 5 秒)`, "#ef4444");
+      this.addFloatingText(upgrade.wx, upgrade.wy, 1.3, `-$${penalty.toLocaleString()} (冷卻 5 秒)`, "#ef4444");
     }
     this.emitHud();
     this.callbacks.onSaveNeeded();
@@ -409,7 +651,7 @@ export class IceFactoryEngine {
     const cx = this.crate ? this.crate.wx : this.player.wx;
     const cy = this.crate ? this.crate.wy : this.player.wy;
     this.crate = null;
-    this.crateSpawnTimer = 34 + Math.random() * 10;
+    this.crateSpawnTimer = 38 + Math.random() * 12;
 
     if (correct) {
       this.correctCount += 1;
@@ -421,7 +663,7 @@ export class IceFactoryEngine {
         this.spawnBurst(cx, cy, 18, "#facc15");
         this.addFloatingText(cx, cy, 1.6, `武器進化：${tier.name}！`, "#0ea5e9");
       } else {
-        this.feverRemaining = 25;
+        this.feverRemaining = Math.max(this.feverRemaining, 25);
         soundManager.playWeaponLevelUp();
         this.spawnBurst(cx, cy, 26, "#f59e0b");
         this.addFloatingText(cx, cy, 1.6, "雙倍金幣狂熱 25 秒！", "#f59e0b");
@@ -437,7 +679,6 @@ export class IceFactoryEngine {
 
   public triggerWeaponCrateIfNearOrGuide() {
     if (!this.crate || this.paused) return;
-    // Warp right beside crate if player clicks HUD crate alert so they never miss it across 8 zones!
     const dist = Math.hypot(this.player.wx - this.crate.wx, this.player.wy - this.crate.wy);
     if (dist > 2.2) {
       this.player.wx = this.crate.wx;
@@ -448,12 +689,18 @@ export class IceFactoryEngine {
   }
 
   private getCarryCap(): number {
-    return this.unlocked.has("speedCap") ? 12 : 6;
+    const base = this.unlocked.has("speedCap") ? 12 : 6;
+    return base + this.shopLevels.snowBoots * 2;
   }
 
   private getCurrentZone(): ZoneNumber {
     for (const z of ZONE_DEFS) {
-      if (this.player.wx >= z.x1 - 0.3 && this.player.wx <= z.x2 + 0.3 && this.player.wy >= z.y1 - 0.3 && this.player.wy <= z.y2 + 0.3) {
+      if (
+        this.player.wx >= z.x1 - 0.3 &&
+        this.player.wx <= z.x2 + 0.3 &&
+        this.player.wy >= z.y1 - 0.3 &&
+        this.player.wy <= z.y2 + 0.3
+      ) {
         return z.id;
       }
     }
@@ -490,7 +737,7 @@ export class IceFactoryEngine {
   }
 
   private createIceBlock(wx: number, wy: number, size: IceSize): IceBlock {
-    const maxHp = size === "giant" ? 7.5 : size === "medium" ? 3.5 : 1.6;
+    const maxHp = size === "giant" ? 8.0 : size === "medium" ? 3.8 : 1.8;
     const fishValue = size === "giant" ? 3 : size === "medium" ? 2 : 1;
     return {
       id: this.nextId++,
@@ -508,20 +755,22 @@ export class IceFactoryEngine {
   }
 
   private syncWorkers() {
-    const targetCount =
+    const baseCount =
       (this.unlocked.has("worker1") ? 1 : 0) + (this.unlocked.has("worker2") ? 1 : 0);
+    const shopExtras = Math.min(4, this.shopLevels.workerCrew);
+    const targetCount = Math.min(6, baseCount + shopExtras);
     while (this.workers.length < targetCount) {
       const idx = this.workers.length;
       this.workers.push({
         id: this.nextId++,
         wx: 4.5,
-        wy: 4.8 + idx * 1.4,
+        wy: 3.6 + (idx % 4) * 1.15,
         carrying: 0,
         swingPhase: 0,
         hitCooldown: 0,
         state: "hunt",
         homeX: 4.5,
-        homeY: 5.4 + idx * 1.1,
+        homeY: 3.8 + (idx % 4) * 1.1,
       });
     }
   }
@@ -532,9 +781,7 @@ export class IceFactoryEngine {
     if (["arrowup", "arrowdown", "arrowleft", "arrowright", "w", "a", "s", "d"].includes(k)) {
       soundManager.unlock();
       this.keys.add(k);
-      if (k.startsWith("arrow")) {
-        e.preventDefault();
-      }
+      if (k.startsWith("arrow")) e.preventDefault();
     }
   }
 
@@ -590,40 +837,29 @@ export class IceFactoryEngine {
   }
 
   private isWalkable(wx: number, wy: number): boolean {
-    // Icy river beside Zone 1
-    if (wx >= 1.2 && wx <= 4.35 && wy >= 1.6 && wy <= 8.35) {
-      return true;
-    }
-    // Check unlocked zone interiors
+    if (wx >= 1.2 && wx <= 4.35 && wy >= 1.6 && wy <= 8.35) return true;
     for (const z of ZONE_DEFS) {
       if (!this.isZoneUnlocked(z.id)) continue;
       if (wx >= z.x1 + 0.15 && wx <= z.x2 - 0.15 && wy >= z.y1 + 0.45 && wy <= z.y2 - 0.25) {
         return true;
       }
     }
-    // Horizontal doorways between unlocked adjacent zones in Row 1 (wy 3.8..5.6)
     const row1Doors: [number, ZoneNumber][] = [
       [9.7, 2],
       [15.1, 3],
       [20.5, 4],
     ];
     for (const [dx, targetZ] of row1Doors) {
-      if (this.isZoneUnlocked(targetZ) && Math.abs(wx - dx) <= 0.45 && wy >= 3.7 && wy <= 5.7) {
-        return true;
-      }
+      if (this.isZoneUnlocked(targetZ) && Math.abs(wx - dx) <= 0.45 && wy >= 3.7 && wy <= 5.7) return true;
     }
-    // Horizontal doorways between unlocked adjacent zones in Row 2 (wy 11.1..12.9)
     const row2Doors: [number, ZoneNumber][] = [
       [9.7, 6],
       [15.1, 7],
       [20.5, 8],
     ];
     for (const [dx, targetZ] of row2Doors) {
-      if (this.isZoneUnlocked(targetZ) && Math.abs(wx - dx) <= 0.45 && wy >= 10.9 && wy <= 13.0) {
-        return true;
-      }
+      if (this.isZoneUnlocked(targetZ) && Math.abs(wx - dx) <= 0.45 && wy >= 10.9 && wy <= 13.0) return true;
     }
-    // Vertical bridges connecting Row 1 <-> Row 2 (wy 8.0..9.5) whenever corresponding Row 2 zone is unlocked
     const bridges: [number, ZoneNumber][] = [
       [6.9, 5],
       [12.4, 6],
@@ -631,9 +867,7 @@ export class IceFactoryEngine {
       [23.1, 8],
     ];
     for (const [bx, targetZ] of bridges) {
-      if (this.isZoneUnlocked(targetZ) && Math.abs(wx - bx) <= 1.0 && wy >= 7.8 && wy <= 9.6) {
-        return true;
-      }
+      if (this.isZoneUnlocked(targetZ) && Math.abs(wx - bx) <= 1.0 && wy >= 7.8 && wy <= 9.6) return true;
     }
     return false;
   }
@@ -645,6 +879,15 @@ export class IceFactoryEngine {
     this.elapsedSec += dt;
     if (this.feverRemaining > 0) {
       this.feverRemaining = Math.max(0, this.feverRemaining - dt);
+    }
+
+    if (this.fireworksTimer > 0) {
+      this.fireworksTimer = Math.max(0, this.fireworksTimer - dt);
+      this.fireworkPulse -= dt;
+      if (this.fireworkPulse <= 0) {
+        this.fireworkPulse = 0.55;
+        this.launchFireworkBurst();
+      }
     }
 
     for (const [id, cd] of this.padCooldowns.entries()) {
@@ -675,6 +918,29 @@ export class IceFactoryEngine {
     }
   }
 
+  private launchFireworkBurst() {
+    const palette = ["#facc15", "#38bdf8", "#f472b6", "#34d399", "#fb923c", "#c084fc"];
+    const ox = this.player.wx + (Math.random() - 0.5) * 4.2;
+    const oy = this.player.wy + (Math.random() - 0.5) * 3.4;
+    const color = palette[Math.floor(Math.random() * palette.length)];
+    for (let i = 0; i < 18; i += 1) {
+      const a = (Math.PI * 2 * i) / 18;
+      const spd = 1.1 + Math.random() * 1.4;
+      this.particles.push({
+        wx: ox,
+        wy: oy,
+        wz: 2.1 + Math.random() * 0.6,
+        vx: Math.cos(a) * spd,
+        vy: Math.sin(a) * spd,
+        vz: 1.4 + Math.random() * 1.6,
+        life: 0.9,
+        maxLife: 0.9,
+        size: 4 + Math.random() * 2.5,
+        color,
+      });
+    }
+  }
+
   private updatePlayer(dt: number) {
     let sx = 0;
     let sy = 0;
@@ -698,11 +964,11 @@ export class IceFactoryEngine {
       wxDir /= wMag;
       wyDir /= wMag;
 
-      const speed = this.unlocked.has("speedCap") ? 4.85 : 3.9;
+      const bootMult = Math.min(1.96, 1 + this.shopLevels.snowBoots * 0.08);
+      const speed = (this.unlocked.has("speedCap") ? 4.65 : 3.8) * bootMult;
       const nextX = this.player.wx + wxDir * speed * dt;
       const nextY = this.player.wy + wyDir * speed * dt;
 
-      // Slide along walls cleanly (axis-separated walkability check)
       let moved = false;
       if (this.isWalkable(nextX, nextY)) {
         this.player.wx = nextX;
@@ -725,8 +991,8 @@ export class IceFactoryEngine {
       this.player.vy = 0;
     }
 
-    // Auto-swing weapon near ice blocks
     const weapon = getWeaponTier(this.weaponLevel);
+    const forgeMult = 1 + this.shopLevels.weaponForge * 0.25;
     if (this.player.hitCooldown > 0) this.player.hitCooldown -= dt;
     if (this.player.swingPhase > 0) {
       this.player.swingPhase = Math.max(0, this.player.swingPhase - dt * 5.2 * weapon.swingSpeed);
@@ -748,30 +1014,88 @@ export class IceFactoryEngine {
       this.player.swingPhase = 1.0;
       this.player.hitCooldown = 0.42 / weapon.swingSpeed;
       soundManager.playIceHit();
-      this.damageIceBlock(closestIce, weapon.damage);
+      const dmg = weapon.damage * forgeMult;
+      this.damageIceBlock(closestIce, dmg);
 
       if (weapon.aoeRadius > 0) {
         for (const other of this.iceBlocks) {
           if (other.id === closestIce.id || other.falling) continue;
           const d = Math.hypot(other.wx - closestIce.wx, other.wy - closestIce.wy);
           if (d <= weapon.aoeRadius) {
-            this.damageIceBlock(other, weapon.damage * 0.65);
+            this.damageIceBlock(other, dmg * 0.65);
           }
         }
         this.spawnBurst(closestIce.wx, closestIce.wy, 7, weapon.glow);
       }
+    } else if (!closestIce && this.player.hitCooldown <= 0) {
+      // Auto-swing weapon at Zones 2–8 interactive specialty resource nodes!
+      for (const z of ZONE_DEFS) {
+        if (z.id === 1 || !this.isZoneUnlocked(z.id) || z.resourceX == null || z.resourceY == null) continue;
+        const st = this.zoneState.get(z.id)!;
+        if (st.nodeRespawn > 0 || st.nodeHp <= 0) continue;
+        const d = Math.hypot(z.resourceX - this.player.wx, z.resourceY - this.player.wy);
+        if (d < weapon.range + 0.45) {
+          this.player.swingPhase = 1.0;
+          this.player.hitCooldown = 0.42 / weapon.swingSpeed;
+          const dmg = weapon.damage * forgeMult;
+          st.nodeHp -= dmg;
+          st.nodeHitFlash = 0.14;
+          soundManager.playIceHit();
+          this.spawnBurst(z.resourceX, z.resourceY, 6, z.resourceColor ?? "#38bdf8");
+
+          if (st.nodeHp <= 0) {
+            st.nodeHp = 0;
+            st.nodeRespawn = 2.2;
+            soundManager.playIceShatter();
+            this.spawnBurst(z.resourceX, z.resourceY, 16, z.resourceColor ?? "#facc15");
+            this.spawnBurst(z.resourceX, z.resourceY, 8, "#ffffff");
+            const capNow = this.getCarryCap();
+            const currentHeld =
+              this.player.carryingFish +
+              this.player.carryingSteaks +
+              this.player.carryingSoups +
+              this.player.carryingZoneMat;
+            const space = Math.max(0, capNow - currentHeld);
+            const gain = Math.min(space > 0 ? space : 2, 2);
+            if (this.player.carryingZoneMat === 0 || this.player.carryingZoneMatZone === z.id) {
+              this.player.carryingZoneMatZone = z.id;
+              this.player.carryingZoneMat = Math.min(capNow, this.player.carryingZoneMat + gain);
+              this.addFloatingText(
+                z.resourceX,
+                z.resourceY,
+                1.25,
+                `+${gain} ${z.resourceName ?? "原料"}！`,
+                z.resourceColor ?? "#0ea5e9"
+              );
+            } else {
+              // Carrying another zone's material -> auto-deliver directly into this zone's station!
+              st.inputBuffer += 2;
+              this.addFloatingText(z.resourceX, z.resourceY, 1.25, `+2 直接投入${z.productName}！`, "#f59e0b");
+            }
+          }
+          break;
+        }
+      }
     }
 
-    // Pick up nearby loose fish
     const cap = this.getCarryCap();
-    const totalCarry = this.player.carryingFish + this.player.carryingSteaks + this.player.carryingSoups;
+    const totalCarry =
+      this.player.carryingFish +
+      this.player.carryingSteaks +
+      this.player.carryingSoups +
+      this.player.carryingZoneMat;
     if (totalCarry < cap) {
       for (let i = this.groundFish.length - 1; i >= 0; i -= 1) {
         const gf = this.groundFish[i];
         if (gf.onBelt) continue;
         const d = Math.hypot(gf.wx - this.player.wx, gf.wy - this.player.wy);
         if (d < 1.2) {
-          const space = cap - (this.player.carryingFish + this.player.carryingSteaks + this.player.carryingSoups);
+          const space =
+            cap -
+            (this.player.carryingFish +
+              this.player.carryingSteaks +
+              this.player.carryingSoups +
+              this.player.carryingZoneMat);
           if (space <= 0) break;
           const take = Math.min(space, gf.value);
           this.player.carryingFish += take;
@@ -781,7 +1105,6 @@ export class IceFactoryEngine {
       }
     }
 
-    // Zone 1 Cutting Table & Counter interactions
     const z1 = this.zoneState.get(1)!;
     if (this.player.carryingFish > 0 && Math.hypot(this.player.wx - 7.3, this.player.wy - 5.4) < 1.5) {
       this.tableRawFish += this.player.carryingFish;
@@ -790,7 +1113,12 @@ export class IceFactoryEngine {
       soundManager.playPickup();
     }
     if (this.tableSteaks > 0 && Math.hypot(this.player.wx - 7.3, this.player.wy - 4.7) < 1.35) {
-      const space = cap - (this.player.carryingFish + this.player.carryingSteaks + this.player.carryingSoups);
+      const space =
+        cap -
+        (this.player.carryingFish +
+          this.player.carryingSteaks +
+          this.player.carryingSoups +
+          this.player.carryingZoneMat);
       if (space > 0) {
         const take = Math.min(space, this.tableSteaks);
         this.tableSteaks -= take;
@@ -805,30 +1133,45 @@ export class IceFactoryEngine {
       soundManager.playPickup();
     }
 
-    // Interactions across ALL unlocked zones (Cash pickup & manual station feeding!)
     for (const z of ZONE_DEFS) {
       if (!this.isZoneUnlocked(z.id)) continue;
       const st = this.zoneState.get(z.id)!;
 
-      // Generous cash mat pickup
+      // Personal pickup gives 100% cash!
       if (st.cashPile > 0 && Math.hypot(this.player.wx - z.cashX, this.player.wy - z.cashY) < 1.65) {
         const amount = st.cashPile;
         st.cashPile = 0;
         this.cash += amount;
         soundManager.playCash();
         this.spawnBurst(z.cashX, z.cashY, 12, "#22c55e");
-        this.addFloatingText(z.cashX, z.cashY, 1.25, `+$${amount}`, "#16a34a");
+        this.addFloatingText(z.cashX, z.cashY, 1.25, `+$${amount.toLocaleString()}`, "#16a34a");
       }
 
-      // Drop carried fish/steaks into Zones 2..8 station to boost output
-      if (z.id >= 2 && (this.player.carryingFish > 0 || this.player.carryingSteaks > 0)) {
-        if (Math.hypot(this.player.wx - z.stationX, this.player.wy - z.stationY) < 1.65) {
-          const added = this.player.carryingFish + this.player.carryingSteaks;
+      // Drop carried fish, steaks, OR this zone's harvested specialty materials into Zones 2..8 station!
+      if (z.id >= 2) {
+        const hasZoneMat = this.player.carryingZoneMat > 0 && this.player.carryingZoneMatZone === z.id;
+        const hasAny = this.player.carryingFish > 0 || this.player.carryingSteaks > 0 || hasZoneMat;
+        if (hasAny && Math.hypot(this.player.wx - z.stationX, this.player.wy - z.stationY) < 1.7) {
+          const added =
+            this.player.carryingFish +
+            this.player.carryingSteaks +
+            (hasZoneMat ? this.player.carryingZoneMat : 0);
           st.inputBuffer += added;
           this.player.carryingFish = 0;
           this.player.carryingSteaks = 0;
-          soundManager.playPickup();
-          this.addFloatingText(z.stationX, z.stationY, 1.2, `+${added} 製作${z.productName}！`, "#f59e0b");
+          if (hasZoneMat) this.player.carryingZoneMat = 0;
+          // Active hands-on crafting tip bonus!
+          const tip = Math.max(5, Math.round(this.getZoneUnitPrice(z) * 0.35 * added));
+          this.cash += tip;
+          soundManager.playCash();
+          this.spawnBurst(z.stationX, z.stationY, 10, "#facc15");
+          this.addFloatingText(
+            z.stationX,
+            z.stationY,
+            1.25,
+            `+${added} 投入${z.productName} (+$${tip.toLocaleString()} 獎金)`,
+            "#f59e0b"
+          );
         }
       }
     }
@@ -867,7 +1210,7 @@ export class IceFactoryEngine {
 
     this.iceSpawnTimer -= dt;
     if (this.iceSpawnTimer <= 0 && this.iceBlocks.length < maxIce) {
-      this.iceSpawnTimer = hasDam ? 1.4 : 1.75;
+      this.iceSpawnTimer = hasDam ? 1.5 : 1.85;
       const roll = Math.random();
       const giantChance = this.weaponLevel >= 2 || hasDam ? 0.28 : 0.12;
       const size: IceSize = roll < giantChance ? "giant" : roll < 0.62 ? "medium" : "small";
@@ -924,7 +1267,7 @@ export class IceFactoryEngine {
           gf.beltT = 0;
         }
         if (gf.onBelt) {
-          gf.beltT = (gf.beltT ?? 0) + dt * 0.58;
+          gf.beltT = (gf.beltT ?? 0) + dt * 0.55;
           const t = Math.min(1, gf.beltT);
           const p0 = { x: 4.3, y: 6.1 };
           const p1 = { x: 6.1, y: 7.0 };
@@ -953,7 +1296,7 @@ export class IceFactoryEngine {
       const z1 = this.zoneState.get(1)!;
       for (let i = this.beltSteaks.length - 1; i >= 0; i -= 1) {
         const bs = this.beltSteaks[i];
-        bs.t += dt * 0.65;
+        bs.t += dt * 0.6;
         if (bs.t >= 1) {
           z1.counterStock += 1;
           this.beltSteaks.splice(i, 1);
@@ -964,6 +1307,7 @@ export class IceFactoryEngine {
 
   private updateWorkers(dt: number) {
     const hasConveyor = this.unlocked.has("conveyor");
+    const crewMult = 1 + this.shopLevels.workerCrew * 0.15;
     for (const w of this.workers) {
       if (w.hitCooldown > 0) w.hitCooldown -= dt;
       if (w.swingPhase > 0) w.swingPhase = Math.max(0, w.swingPhase - dt * 5);
@@ -997,8 +1341,8 @@ export class IceFactoryEngine {
           w.carrying = 0;
           w.state = "hunt";
         } else {
-          w.wx += (dx / dist) * 2.7 * dt;
-          w.wy += (dy / dist) * 2.7 * dt;
+          w.wx += (dx / dist) * 2.5 * Math.min(1.8, crewMult) * dt;
+          w.wy += (dy / dist) * 2.5 * Math.min(1.8, crewMult) * dt;
         }
         continue;
       }
@@ -1020,8 +1364,8 @@ export class IceFactoryEngine {
           const idx = this.groundFish.findIndex((g) => g.id === looseTarget!.id);
           if (idx !== -1) this.groundFish.splice(idx, 1);
         } else {
-          w.wx += ((looseTarget.wx - w.wx) / looseDist) * 2.6 * dt;
-          w.wy += ((looseTarget.wy - w.wy) / looseDist) * 2.6 * dt;
+          w.wx += ((looseTarget.wx - w.wx) / looseDist) * 2.4 * Math.min(1.8, crewMult) * dt;
+          w.wy += ((looseTarget.wy - w.wy) / looseDist) * 2.4 * Math.min(1.8, crewMult) * dt;
         }
         continue;
       }
@@ -1041,20 +1385,20 @@ export class IceFactoryEngine {
         if (bestD < 1.05) {
           if (w.hitCooldown <= 0) {
             w.swingPhase = 1;
-            w.hitCooldown = 0.62;
-            this.damageIceBlock(target, 1.4);
+            w.hitCooldown = Math.max(0.28, 0.72 / crewMult);
+            this.damageIceBlock(target, 1.25 * crewMult);
           }
         } else {
-          w.wx += ((target.wx - w.wx) / bestD) * 2.5 * dt;
-          w.wy += ((target.wy - w.wy) / bestD) * 2.5 * dt;
+          w.wx += ((target.wx - w.wx) / bestD) * 2.35 * Math.min(1.8, crewMult) * dt;
+          w.wy += ((target.wy - w.wy) / bestD) * 2.35 * Math.min(1.8, crewMult) * dt;
         }
       } else {
         const dx = w.homeX - w.wx;
         const dy = w.homeY - w.wy;
         const d = Math.hypot(dx, dy);
         if (d > 0.3) {
-          w.wx += (dx / d) * 2.0 * dt;
-          w.wy += (dy / d) * 2.0 * dt;
+          w.wx += (dx / d) * 1.9 * dt;
+          w.wy += (dy / d) * 1.9 * dt;
         }
       }
     }
@@ -1063,9 +1407,9 @@ export class IceFactoryEngine {
   private updateZone1CuttingAndServing(dt: number) {
     const z1Def = getZoneDef(1);
     const z1 = this.zoneState.get(1)!;
-    const chopDuration = this.unlocked.has("speedCap") ? 0.45 : 0.9;
+    const chopDuration = this.unlocked.has("speedCap") ? 0.55 : 1.0;
 
-    if (this.tableRawFish > 0 && this.tableSteaks < 18) {
+    if (this.tableRawFish > 0 && this.tableSteaks < 16) {
       this.chopProgress += dt;
       this.chefChopAnim += dt * 14;
       if (this.chopProgress >= chopDuration) {
@@ -1078,14 +1422,14 @@ export class IceFactoryEngine {
       this.chopProgress = 0;
     }
 
+    const cap = this.getZoneCashCap(z1Def);
     z1.serveTimer += dt;
-    const serveInterval = this.unlocked.has("conveyor") ? 0.5 : 0.72;
-    if (z1.counterStock > 0 && z1.serveTimer >= serveInterval) {
+    const serveInterval = this.unlocked.has("conveyor") ? 0.85 : 1.05;
+    if (z1.counterStock > 0 && z1.cashPile < cap && z1.serveTimer >= serveInterval) {
       z1.serveTimer = 0;
       z1.counterStock -= 1;
-      const feverMult = this.feverRemaining > 0 ? 2 : 1;
-      const price = (this.unlocked.has("speedCap") ? z1Def.megaPrice : z1Def.basePrice) * feverMult;
-      z1.cashPile += price;
+      const price = this.getZoneUnitPrice(z1Def);
+      z1.cashPile = Math.min(cap, z1.cashPile + price);
       this.spawnBurst(5.4, 3.0, 4, "#22c55e");
       const v = this.villagers.find((x) => x.zone === 1 && x.happyTimer <= 0);
       if (v) v.happyTimer = 1.1;
@@ -1102,27 +1446,37 @@ export class IceFactoryEngine {
   }
 
   private updateZones2To8(dt: number) {
-    const feverMult = this.feverRemaining > 0 ? 2 : 1;
-
     for (const z of ZONE_DEFS) {
       if (z.id === 1 || !this.isZoneUnlocked(z.id)) continue;
       const st = this.zoneState.get(z.id)!;
+      if (st.nodeHitFlash > 0) st.nodeHitFlash = Math.max(0, st.nodeHitFlash - dt);
+      if (st.nodeRespawn > 0) {
+        st.nodeRespawn -= dt;
+        if (st.nodeRespawn <= 0) {
+          st.nodeRespawn = 0;
+          st.nodeHp = st.nodeMaxHp;
+          if (z.resourceX != null && z.resourceY != null) {
+            this.spawnBurst(z.resourceX, z.resourceY, 6, z.resourceColor ?? "#38bdf8");
+          }
+        }
+      }
       const hasAuto = z.autoUpgrade ? this.unlocked.has(z.autoUpgrade) : false;
       const hasMega = z.megaUpgrade ? this.unlocked.has(z.megaUpgrade) : false;
 
-      // Auto-chef continuously supplies fresh stock (and even before auto, gentle trickle keeps newly opened zones lively!)
-      st.autoTimer += dt;
-      const supplyInterval = hasAuto ? (hasMega ? 0.72 : 1.05) : 3.2;
-      if (st.autoTimer >= supplyInterval && st.inputBuffer < 10) {
-        st.autoTimer = 0;
-        st.inputBuffer += 1;
+      // No free magic trickle before hiring Auto-Chef! Players deliver fish/steaks manually OR hire Auto-Chef.
+      if (hasAuto) {
+        st.autoTimer += dt;
+        const supplyInterval = hasMega ? 1.65 : 2.4;
+        if (st.autoTimer >= supplyInterval && st.inputBuffer < 8) {
+          st.autoTimer = 0;
+          st.inputBuffer += 1;
+        }
       }
 
-      // Station production
-      const cookDuration = hasMega ? 0.52 : 0.95;
-      if (st.inputBuffer > 0 && st.counterStock < 12) {
+      const cookDuration = hasMega ? 0.95 : 1.55;
+      if (st.inputBuffer > 0 && st.counterStock < 10) {
         st.cookProgress += dt;
-        if (this.particles.length < 130 && Math.random() < dt * 4.5) {
+        if (this.particles.length < 130 && Math.random() < dt * 3.8) {
           const pColor =
             z.stationKind === "smokehouse"
               ? "rgba(226,232,240,0.75)"
@@ -1151,13 +1505,13 @@ export class IceFactoryEngine {
         st.cookProgress = 0;
       }
 
-      // Villagers purchase product -> pile up cash!
+      const cap = this.getZoneCashCap(z);
       st.serveTimer += dt;
-      if (st.counterStock > 0 && st.serveTimer >= 0.65) {
+      if (st.counterStock > 0 && st.cashPile < cap && st.serveTimer >= 1.25) {
         st.serveTimer = 0;
         st.counterStock -= 1;
-        const unitPrice = (hasMega ? z.megaPrice : z.basePrice) * feverMult;
-        st.cashPile += unitPrice;
+        const unitPrice = this.getZoneUnitPrice(z);
+        st.cashPile = Math.min(cap, st.cashPile + unitPrice);
         const v = this.villagers.find((x) => x.zone === z.id && x.happyTimer <= 0);
         if (v) v.happyTimer = 1.1;
       }
@@ -1184,7 +1538,7 @@ export class IceFactoryEngine {
         }
         if (this.crate.remaining <= 0) {
           this.crate = null;
-          this.crateSpawnTimer = 34 + Math.random() * 10;
+          this.crateSpawnTimer = 38 + Math.random() * 12;
         }
       }
       return;
@@ -1192,7 +1546,6 @@ export class IceFactoryEngine {
 
     this.crateSpawnTimer -= dt;
     if (this.crateSpawnTimer <= 0) {
-      // Drop crate inside the player's current unlocked zone, safely offset from player's feet
       const curZone = getZoneDef(this.getCurrentZone());
       const cx = (curZone.x1 + curZone.x2) * 0.5;
       const cy = (curZone.y1 + curZone.y2) * 0.5;
@@ -1282,7 +1635,7 @@ export class IceFactoryEngine {
   }
 
   private spawnBurst(wx: number, wy: number, count: number, color: string) {
-    if (this.particles.length > 150) return;
+    if (this.particles.length > 160) return;
     for (let i = 0; i < count; i += 1) {
       const a = Math.random() * Math.PI * 2;
       const spd = 0.6 + Math.random() * 1.8;
@@ -1309,12 +1662,24 @@ export class IceFactoryEngine {
     if (this.crate) {
       return { wx: this.crate.wx, wy: this.crate.wy, color: "#f59e0b" };
     }
+    // If carrying specialty zone materials, point straight to that zone's centerpiece station!
+    if (this.player.carryingZoneMat > 0) {
+      const targetZ = getZoneDef(this.player.carryingZoneMatZone);
+      return { wx: targetZ.stationX, wy: targetZ.stationY, color: targetZ.resourceColor ?? "#f59e0b" };
+    }
     const visible = this.getVisibleUpgrades();
     const affordable = visible.find((u) => this.cash >= u.cost && !this.padCooldowns.has(u.id));
     if (affordable) {
       return { wx: affordable.wx, wy: affordable.wy, color: "#22c55e" };
     }
-    // Otherwise point to biggest waiting cash pile
+    // If standing inside a newly unlocked Zone 2-8 without Auto-Chef and no cash waiting, point to its harvest node!
+    const curZ = getZoneDef(this.getCurrentZone());
+    if (curZ.id >= 2 && curZ.resourceX != null && curZ.resourceY != null) {
+      const st = this.zoneState.get(curZ.id)!;
+      if (st.cashPile < this.getZoneUnitPrice(curZ) * 2 && st.nodeRespawn <= 0) {
+        return { wx: curZ.resourceX, wy: curZ.resourceY, color: curZ.resourceColor ?? "#38bdf8" };
+      }
+    }
     let bestCash = 0;
     let bestZone: ZoneDef | null = null;
     for (const z of ZONE_DEFS) {
@@ -1335,13 +1700,14 @@ export class IceFactoryEngine {
     const visible = this.getVisibleUpgrades();
     const cheapest = [...visible].sort((a, b) => a.cost - b.cost)[0];
     const nextHint = cheapest
-      ? `${cheapest.shortName} ($${cheapest.cost})`
+      ? `${cheapest.shortName} ($${cheapest.cost.toLocaleString()})`
       : this.victoryReached
-        ? "八大園區全面竣工！"
+        ? `強化商店衝星章 ★${this.empireStars}`
         : "收集現金解鎖下一區";
 
     const unlockedZones: ZoneNumber[] = [];
     const zoneCashWaiting: Partial<Record<ZoneNumber, number>> = {};
+    const zoneCashFull: Partial<Record<ZoneNumber, boolean>> = {};
     let totalWaitingCash = 0;
     for (const z of ZONE_DEFS) {
       if (this.isZoneUnlocked(z.id)) {
@@ -1350,25 +1716,40 @@ export class IceFactoryEngine {
         if (amt > 0) {
           zoneCashWaiting[z.id] = amt;
           totalWaitingCash += amt;
+          if (amt >= this.getZoneCashCap(z)) {
+            zoneCashFull[z.id] = true;
+          }
         }
       }
     }
 
+    const canAffordShopItem = SHOP_ITEMS.some((item) => {
+      if (item.requiresVictory && !this.victoryReached) return false;
+      return this.cash >= getShopItemCost(item, this.shopLevels[item.id]);
+    });
+
     const weapon = getWeaponTier(this.weaponLevel);
+    const matZoneDef = getZoneDef(this.player.carryingZoneMatZone);
     this.callbacks.onHudUpdate({
       cash: this.cash,
       carryingFish: this.player.carryingFish,
       carryingSteaks: this.player.carryingSteaks,
       carryingSoups: this.player.carryingSoups,
+      carryingZoneMat: this.player.carryingZoneMat,
+      carryingZoneMatName: matZoneDef.resourceName ?? "原料",
       carryingCash: totalWaitingCash,
       carryCap: this.getCarryCap(),
       weaponLevel: this.weaponLevel,
-      weaponName: weapon.shortName,
+      weaponName:
+        this.shopLevels.weaponForge > 0
+          ? `${weapon.shortName} +${this.shopLevels.weaponForge}`
+          : weapon.shortName,
       unlockedCount: this.unlocked.size,
       totalUpgrades: UPGRADE_DEFS.length,
       unlockedZones,
       currentZone: this.getCurrentZone(),
       zoneCashWaiting,
+      zoneCashFull,
       victoryReached: this.victoryReached,
       feverRemaining: Math.ceil(this.feverRemaining),
       crateActive: this.crate !== null,
@@ -1377,6 +1758,10 @@ export class IceFactoryEngine {
       correctCount: this.correctCount,
       wrongCount: this.wrongCount,
       elapsedSec: Math.floor(this.elapsedSec),
+      shopLevels: { ...this.shopLevels },
+      empireStars: this.empireStars,
+      prestigeCount: this.prestigeCount,
+      canAffordShopItem,
     });
   }
 
@@ -1389,6 +1774,7 @@ export class IceFactoryEngine {
 
     const zonesRender: RenderZoneState[] = ZONE_DEFS.map((def) => {
       const st = this.zoneState.get(def.id)!;
+      const cap = this.getZoneCashCap(def);
       return {
         def,
         unlocked: this.isZoneUnlocked(def.id),
@@ -1397,6 +1783,11 @@ export class IceFactoryEngine {
         inputBuffer: st.inputBuffer,
         counterStock: st.counterStock,
         cashPile: st.cashPile,
+        cashFull: st.cashPile >= cap,
+        nodeHp: st.nodeHp,
+        nodeMaxHp: st.nodeMaxHp,
+        nodeRespawn: st.nodeRespawn,
+        nodeHitFlash: st.nodeHitFlash,
       };
     });
 
@@ -1405,6 +1796,7 @@ export class IceFactoryEngine {
       cash: this.cash,
       unlocked: this.unlocked,
       weaponLevel: this.weaponLevel,
+      empireStars: this.empireStars,
       feverRemaining: this.feverRemaining,
       player: this.player,
       joystick: this.joystick,

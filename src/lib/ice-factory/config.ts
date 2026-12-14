@@ -1,10 +1,29 @@
 import type { GradeId } from "@/lib/curriculum";
 import { S1_QUIZ_CONFIG } from "./questions-s1";
 import { S2_QUIZ_CONFIG } from "./questions-s2";
-import type { GradeQuizConfig, UpgradeDef, WeaponTier, ZoneDef, ZoneNumber } from "./types";
+import type {
+  GradeQuizConfig,
+  ShopItemDef,
+  ShopLevels,
+  UpgradeDef,
+  WeaponTier,
+  ZoneDef,
+  ZoneNumber,
+} from "./types";
 
 export function getQuizConfig(grade: GradeId): GradeQuizConfig {
   return grade === "s1" ? S1_QUIZ_CONFIG : S2_QUIZ_CONFIG;
+}
+
+export function createEmptyShopLevels(): ShopLevels {
+  return {
+    weaponForge: 0,
+    snowBoots: 0,
+    workerCrew: 0,
+    brandBoost: 0,
+    auroraShow: 0,
+    empireStar: 0,
+  };
 }
 
 /**
@@ -103,9 +122,9 @@ export function getWeaponTier(level: number): WeaponTier {
 }
 
 /**
- * 8 Progressive Polar Factory Zones laid out as a clean 2-Row × 4-Column Campus:
- * - Row 1 (wy 2.3..8.3): Zones 1 -> 2 -> 3 -> 4 (villager crowds along top wy < 2.1)
- * - Row 2 (wy 9.0..14.8): Zones 5 -> 6 -> 7 -> 8 (villager crowds along bottom wy > 15.1)
+ * 8 Progressive Polar Factory Zones (Rebalanced Economy):
+ * Unit prices grow smoothly (~2x per zone), while cash mats cap at 12 sales
+ * so active patrolling and upgrading stay engaging throughout the run.
  */
 export const ZONE_DEFS: ZoneDef[] = [
   {
@@ -132,8 +151,8 @@ export const ZONE_DEFS: ZoneDef[] = [
     villagerCoatDark: "#a87214",
     floorTop: "#cf9d7a",
     floorBot: "#bc8662",
-    basePrice: 18,
-    megaPrice: 28,
+    basePrice: 12,
+    megaPrice: 18,
   },
   {
     id: 2,
@@ -159,8 +178,14 @@ export const ZONE_DEFS: ZoneDef[] = [
     villagerCoatDark: "#447ec2",
     floorTop: "#d2a17e",
     floorBot: "#be8a66",
-    basePrice: 55,
-    megaPrice: 95,
+    basePrice: 32,
+    megaPrice: 52,
+    resourceName: "香草冰塊",
+    resourceColor: "#4ade80",
+    resourceCoreColor: "#15803d",
+    resourceHp: 5,
+    resourceX: 13.6,
+    resourceY: 3.6,
     unlockUpgrade: "zone2Gate",
     autoUpgrade: "z2Auto",
     megaUpgrade: "z2Mega",
@@ -189,8 +214,14 @@ export const ZONE_DEFS: ZoneDef[] = [
     villagerCoatDark: "#a82d2d",
     floorTop: "#c98d73",
     floorBot: "#b3765c",
-    basePrice: 125,
-    megaPrice: 205,
+    basePrice: 68,
+    megaPrice: 110,
+    resourceName: "極地楓木炭",
+    resourceColor: "#fb923c",
+    resourceCoreColor: "#9a3412",
+    resourceHp: 9,
+    resourceX: 19.0,
+    resourceY: 3.6,
     unlockUpgrade: "zone3Gate",
     autoUpgrade: "z3Auto",
     megaUpgrade: "z3Mega",
@@ -219,8 +250,14 @@ export const ZONE_DEFS: ZoneDef[] = [
     villagerCoatDark: "#0f766e",
     floorTop: "#d6ad84",
     floorBot: "#bf9368",
-    basePrice: 250,
-    megaPrice: 410,
+    basePrice: 135,
+    megaPrice: 220,
+    resourceName: "藍鰭吞拿冰",
+    resourceColor: "#2dd4bf",
+    resourceCoreColor: "#0f766e",
+    resourceHp: 15,
+    resourceX: 24.4,
+    resourceY: 3.6,
     unlockUpgrade: "zone4Gate",
     autoUpgrade: "z4Auto",
     megaUpgrade: "z4Mega",
@@ -249,8 +286,14 @@ export const ZONE_DEFS: ZoneDef[] = [
     villagerCoatDark: "#6d28d9",
     floorTop: "#b89f8d",
     floorBot: "#9f8472",
-    basePrice: 460,
-    megaPrice: 740,
+    basePrice: 250,
+    megaPrice: 400,
+    resourceName: "深海魚油晶",
+    resourceColor: "#c084fc",
+    resourceCoreColor: "#6b21a8",
+    resourceHp: 24,
+    resourceX: 8.3,
+    resourceY: 12.6,
     unlockUpgrade: "zone5Gate",
     autoUpgrade: "z5Auto",
     megaUpgrade: "z5Mega",
@@ -279,8 +322,14 @@ export const ZONE_DEFS: ZoneDef[] = [
     villagerCoatDark: "#c2410c",
     floorTop: "#b9a89d",
     floorBot: "#9d8c80",
-    basePrice: 820,
-    megaPrice: 1320,
+    basePrice: 460,
+    megaPrice: 740,
+    resourceName: "帝王蟹冰塊",
+    resourceColor: "#fb7185",
+    resourceCoreColor: "#be123c",
+    resourceHp: 36,
+    resourceX: 13.6,
+    resourceY: 12.6,
     unlockUpgrade: "zone6Gate",
     autoUpgrade: "z6Auto",
     megaUpgrade: "z6Mega",
@@ -309,8 +358,14 @@ export const ZONE_DEFS: ZoneDef[] = [
     villagerCoatDark: "#be185d",
     floorTop: "#cf9b7c",
     floorBot: "#b68062",
-    basePrice: 1450,
-    megaPrice: 2300,
+    basePrice: 850,
+    megaPrice: 1350,
+    resourceName: "極光干貝晶",
+    resourceColor: "#f472b6",
+    resourceCoreColor: "#9d174d",
+    resourceHp: 52,
+    resourceX: 19.0,
+    resourceY: 12.6,
     unlockUpgrade: "zone7Gate",
     autoUpgrade: "z7Auto",
     megaUpgrade: "z7Mega",
@@ -339,8 +394,14 @@ export const ZONE_DEFS: ZoneDef[] = [
     villagerCoatDark: "#a16207",
     floorTop: "#dfba84",
     floorBot: "#c49b63",
-    basePrice: 2700,
-    megaPrice: 4400,
+    basePrice: 1600,
+    megaPrice: 2500,
+    resourceName: "皇室龍蝦鑽冰",
+    resourceColor: "#fde047",
+    resourceCoreColor: "#0284c7",
+    resourceHp: 75,
+    resourceX: 21.7,
+    resourceY: 12.2,
     unlockUpgrade: "zone8Gate",
     autoUpgrade: "z8Auto",
     megaUpgrade: "z8Mega",
@@ -352,18 +413,17 @@ export function getZoneDef(id: ZoneNumber): ZoneDef {
 }
 
 /**
- * 27 Progressive Quiz-Gated Upgrades across all 8 Polar Factory Zones!
- * Designed so a full run naturally lets students answer ~35-45 exam questions (~15-20 mins).
+ * 27 Progressive Quiz-Gated Upgrades (Rebalanced costs so each milestone feels earned!).
  */
 export const UPGRADE_DEFS: UpgradeDef[] = [
-  // ===== Zone 1: Ice Fishing & Fillet Deck (6 upgrades) =====
+  // ===== Zone 1 =====
   {
     id: "dam",
     zone: 1,
     name: "瀑布防墜木欄",
     shortName: "防墜木欄",
     description: "在瀑布邊興建木樁圍欄，攔住漂流冰塊不再墜落瀑布！",
-    cost: 80,
+    cost: 120,
     wx: 4.85,
     wy: 7.45,
     icon: "fence",
@@ -374,7 +434,7 @@ export const UPGRADE_DEFS: UpgradeDef[] = [
     name: "聘請破冰幫手（1 號）",
     shortName: "破冰幫手 1",
     description: "聘請幫手自動落冰河破冰並將鮮魚送上岸邊！",
-    cost: 130,
+    cost: 220,
     wx: 4.95,
     wy: 4.9,
     icon: "worker",
@@ -385,7 +445,7 @@ export const UPGRADE_DEFS: UpgradeDef[] = [
     name: "全自動運魚輸送帶",
     shortName: "自動輸送帶",
     description: "鋪設輸送帶，自動把岸邊鮮魚送往切魚桌並將魚柳送去櫃檯！",
-    cost: 180,
+    cost: 320,
     wx: 6.45,
     wy: 7.2,
     requires: ["dam"],
@@ -396,8 +456,8 @@ export const UPGRADE_DEFS: UpgradeDef[] = [
     zone: 1,
     name: "神速切魚與大容量背包",
     shortName: "神速切魚",
-    description: "切魚師傅速度加倍，你的背負上限提升至 12 條魚！",
-    cost: 220,
+    description: "切魚師傅速度加倍、魚柳升價，並將背負上限提升至 12 條魚！",
+    cost: 420,
     wx: 8.35,
     wy: 7.2,
     requires: ["worker1"],
@@ -409,7 +469,7 @@ export const UPGRADE_DEFS: UpgradeDef[] = [
     name: "聘請破冰幫手（2 號）",
     shortName: "破冰幫手 2",
     description: "增聘第二位極地破冰好手，雙人聯手狂掃巨型吞拿魚冰塊！",
-    cost: 260,
+    cost: 520,
     wx: 4.95,
     wy: 6.15,
     requires: ["worker1", "conveyor"],
@@ -420,22 +480,22 @@ export const UPGRADE_DEFS: UpgradeDef[] = [
     zone: 1,
     name: "解鎖二區：極地熱魚湯坊",
     shortName: "解鎖二區",
-    description: "打開東面木閘門，開啟「熱魚湯營火坊」，收益跳升 3 倍！",
-    cost: 340,
+    description: "打開東面木閘門，開啟「熱魚湯營火坊」（開區送 3 份起手料）！",
+    cost: 720,
     wx: 9.0,
     wy: 4.65,
     requires: ["conveyor"],
     icon: "gate",
   },
 
-  // ===== Zone 2: Polar Fish Soup Campfire (3 upgrades) =====
+  // ===== Zone 2 =====
   {
     id: "z2Auto",
     zone: 2,
     name: "二區自動熬湯助手",
     shortName: "熬湯助手",
-    description: "自動進料熬湯並供應藍褸市民，持續產出熱魚湯收益！",
-    cost: 280,
+    description: "聘請助手自動進料熬湯並供應藍褸市民，毋須再人手搬魚！",
+    cost: 650,
     wx: 10.9,
     wy: 6.8,
     requires: ["zone2Gate"],
@@ -446,8 +506,8 @@ export const UPGRADE_DEFS: UpgradeDef[] = [
     zone: 2,
     name: "豪華極地大湯鍋",
     shortName: "豪華湯鍋",
-    description: "火力全開雙倍熬湯，升級金色極品魚湯大幅提高單價！",
-    cost: 460,
+    description: "火力全開加速熬湯，升級金色極品魚湯大幅提高單價！",
+    cost: 1150,
     wx: 13.3,
     wy: 6.8,
     requires: ["z2Auto"],
@@ -459,21 +519,21 @@ export const UPGRADE_DEFS: UpgradeDef[] = [
     name: "解鎖三區：炭火煙燻魚屋",
     shortName: "解鎖三區",
     description: "開啟三區紅磚煙燻烤爐，製作高價極地煙燻三文魚！",
-    cost: 640,
+    cost: 1650,
     wx: 14.35,
     wy: 4.65,
     requires: ["z2Mega"],
     icon: "gate",
   },
 
-  // ===== Zone 3: Charcoal Smokehouse (3 upgrades) =====
+  // ===== Zone 3 =====
   {
     id: "z3Auto",
     zone: 3,
     name: "三區炭火煙燻師傅",
     shortName: "煙燻師傅",
     description: "聘請專業煙燻師傅自動烘烤並上架給紅褸市民！",
-    cost: 540,
+    cost: 1450,
     wx: 16.3,
     wy: 6.8,
     requires: ["zone3Gate"],
@@ -484,8 +544,8 @@ export const UPGRADE_DEFS: UpgradeDef[] = [
     zone: 3,
     name: "雙煙囪紅磚大烤爐",
     shortName: "雙爐升級",
-    description: "煙燻速度翻倍，燻製特級楓木三文魚單價飆升！",
-    cost: 860,
+    description: "煙燻速度大增，燻製特級楓木三文魚單價飆升！",
+    cost: 2400,
     wx: 18.7,
     wy: 6.8,
     requires: ["z3Auto"],
@@ -497,21 +557,21 @@ export const UPGRADE_DEFS: UpgradeDef[] = [
     name: "解鎖四區：極地壽司吧",
     shortName: "解鎖四區",
     description: "開啟四區極地壽司吧，用最鮮魚生製作頂級壽司！",
-    cost: 1180,
+    cost: 3400,
     wx: 19.75,
     wy: 4.65,
     requires: ["z3Mega"],
     icon: "gate",
   },
 
-  // ===== Zone 4: Arctic Sushi Bar (3 upgrades) =====
+  // ===== Zone 4 =====
   {
     id: "z4Auto",
     zone: 4,
     name: "四區壽司職人助手",
     shortName: "壽司職人",
     description: "自動捏製三文魚握壽司與卷物，持續供應青綠褸食客！",
-    cost: 1020,
+    cost: 2900,
     wx: 21.7,
     wy: 6.8,
     requires: ["zone4Gate"],
@@ -523,7 +583,7 @@ export const UPGRADE_DEFS: UpgradeDef[] = [
     name: "特上極鮮壽司拼盤",
     shortName: "特上拼盤",
     description: "推出豪華壽司船，效率加倍兼大幅提高售價！",
-    cost: 1600,
+    cost: 4800,
     wx: 24.1,
     wy: 6.8,
     requires: ["z4Auto"],
@@ -535,21 +595,21 @@ export const UPGRADE_DEFS: UpgradeDef[] = [
     name: "解鎖南翼五區：魚油煉製站",
     shortName: "解鎖五區",
     description: "開通南面園區大門！進軍下層工業帶「五區魚油煉製站」！",
-    cost: 2150,
+    cost: 6800,
     wx: 24.3,
     wy: 4.65,
     requires: ["z4Mega"],
     icon: "gate",
   },
 
-  // ===== Zone 5: Arctic Fish-Oil Refinery (3 upgrades) =====
+  // ===== Zone 5 =====
   {
     id: "z5Auto",
     zone: 5,
     name: "五區自動提煉技師",
     shortName: "提煉技師",
     description: "自動運作銅製煉油罐，提煉高純度極地深海魚油！",
-    cost: 1850,
+    cost: 5600,
     wx: 5.5,
     wy: 10.6,
     requires: ["zone5Gate"],
@@ -561,7 +621,7 @@ export const UPGRADE_DEFS: UpgradeDef[] = [
     name: "黃金精餾高壓油槽",
     shortName: "高壓油槽",
     description: "雙倍提煉並生產特純黃金魚油膠囊，單價大幅上升！",
-    cost: 2850,
+    cost: 9200,
     wx: 8.3,
     wy: 10.6,
     requires: ["z5Auto"],
@@ -573,21 +633,21 @@ export const UPGRADE_DEFS: UpgradeDef[] = [
     name: "解鎖六區：海鮮罐頭廠",
     shortName: "解鎖六區",
     description: "打開六區大門，建立自動化極地海鮮罐頭生產線！",
-    cost: 3800,
+    cost: 13000,
     wx: 8.95,
     wy: 12.0,
     requires: ["z5Mega"],
     icon: "gate",
   },
 
-  // ===== Zone 6: Polar Seafood Cannery (3 upgrades) =====
+  // ===== Zone 6 =====
   {
     id: "z6Auto",
     zone: 6,
     name: "六區高速封罐產線",
     shortName: "封罐產線",
     description: "全自動裝罐封口，批量出口極鮮海鮮罐頭給橙褸買家！",
-    cost: 3300,
+    cost: 10500,
     wx: 11.1,
     wy: 10.6,
     requires: ["zone6Gate"],
@@ -599,7 +659,7 @@ export const UPGRADE_DEFS: UpgradeDef[] = [
     name: "極鮮禮盒雙倍壓機",
     shortName: "禮盒壓機",
     description: "罐頭包裝升級為尊貴禮盒裝，產能與利潤同步翻倍！",
-    cost: 5000,
+    cost: 17500,
     wx: 13.7,
     wy: 10.6,
     requires: ["z6Auto"],
@@ -611,21 +671,21 @@ export const UPGRADE_DEFS: UpgradeDef[] = [
     name: "解鎖七區：極光海味市集",
     shortName: "解鎖七區",
     description: "開啟七區張燈結綵的極光乾貨海味市集！",
-    cost: 6600,
+    cost: 24500,
     wx: 14.35,
     wy: 12.0,
     requires: ["z6Mega"],
     icon: "gate",
   },
 
-  // ===== Zone 7: Aurora Dried-Seafood Market (3 upgrades) =====
+  // ===== Zone 7 =====
   {
     id: "z7Auto",
     zone: 7,
     name: "七區海味市集掌櫃",
     shortName: "海味掌櫃",
     description: "自動曬製珍貴極光魚乾與干貝，吸引粉紅褸貴客搶購！",
-    cost: 5800,
+    cost: 20000,
     wx: 16.5,
     wy: 10.6,
     requires: ["zone7Gate"],
@@ -637,7 +697,7 @@ export const UPGRADE_DEFS: UpgradeDef[] = [
     name: "極光燈籠珍品海味架",
     shortName: "珍品海味架",
     description: "點亮市集紅金燈籠，販售頂級珍稀海味禮籃！",
-    cost: 8600,
+    cost: 33000,
     wx: 19.1,
     wy: 10.6,
     requires: ["z7Auto"],
@@ -649,21 +709,21 @@ export const UPGRADE_DEFS: UpgradeDef[] = [
     name: "解鎖八區：極地海鮮皇宮",
     shortName: "解鎖八區",
     description: "開啟最終殿堂「極地海鮮皇宮」，邁向全廠大圓滿！",
-    cost: 11500,
+    cost: 46000,
     wx: 19.75,
     wy: 12.0,
     requires: ["z7Mega"],
     icon: "gate",
   },
 
-  // ===== Zone 8: Polar Grand Seafood Palace (3 upgrades) =====
+  // ===== Zone 8 =====
   {
     id: "z8Auto",
     zone: 8,
     name: "八區皇宮御廚團隊",
     shortName: "皇宮御廚",
     description: "聘請頂級極地御廚自動呈上皇室海鮮盛宴！",
-    cost: 9800,
+    cost: 38000,
     wx: 21.8,
     wy: 10.5,
     requires: ["zone8Gate"],
@@ -675,7 +735,7 @@ export const UPGRADE_DEFS: UpgradeDef[] = [
     name: "極光水晶盛宴大廳",
     shortName: "水晶大廳",
     description: "升級璀璨水晶宴會桌，收益衝破天際！",
-    cost: 14800,
+    cost: 62000,
     wx: 24.4,
     wy: 10.5,
     requires: ["z8Auto"],
@@ -686,8 +746,8 @@ export const UPGRADE_DEFS: UpgradeDef[] = [
     zone: 8,
     name: "極地漁業帝國竣工慶典",
     shortName: "帝國竣工",
-    description: "八大園區全面落成！建起黃金紀念碑，查看完整溫習成績與錯題重溫！",
-    cost: 21000,
+    description: "八大園區全面落成！建起黃金紀念碑，並解鎖「帝國榮譽星章」無限挑戰！",
+    cost: 90000,
     wx: 24.4,
     wy: 12.7,
     requires: ["z8Mega"],
@@ -695,4 +755,78 @@ export const UPGRADE_DEFS: UpgradeDef[] = [
   },
 ];
 
-export const SAVE_KEY_PREFIX = "geo_ice_factory_v2_";
+/**
+ * Polar Upgrade Shop — Infinite scaling money sinks (mid-game & post-victory!)
+ */
+export const SHOP_ITEMS: ShopItemDef[] = [
+  {
+    id: "weaponForge",
+    name: "武器鍛造強化",
+    shortName: "武器鍛造",
+    description: "答 1 題即時升 1 階武器（滿 Lv.7 後每級永久 +25% 破冰威力）！",
+    baseCost: 450,
+    costMultiplier: 1.75,
+    requiresQuiz: true,
+    icon: "sword",
+  },
+  {
+    id: "snowBoots",
+    name: "極地雪靴與巨型背囊",
+    shortName: "雪靴背囊",
+    description: "答 1 題永久 +8% 跑速、背包上限 +2 條魚，巡區破冰更爽快！",
+    baseCost: 380,
+    costMultiplier: 1.65,
+    requiresQuiz: true,
+    icon: "boots",
+  },
+  {
+    id: "workerCrew",
+    name: "擴編冰河破冰隊",
+    shortName: "擴編工隊",
+    description: "答 1 題增聘額外破冰隊員（最多 6 人）兼全隊破冰加速 +15%！",
+    baseCost: 550,
+    costMultiplier: 1.7,
+    requiresQuiz: true,
+    icon: "crew",
+  },
+  {
+    id: "brandBoost",
+    name: "極地品牌溢價宣傳",
+    shortName: "品牌宣傳",
+    description: "答 1 題令全 8 區所有產品售價永久 +15%（可無限疊加）！",
+    baseCost: 900,
+    costMultiplier: 1.75,
+    requiresQuiz: true,
+    icon: "brand",
+  },
+  {
+    id: "auroraShow",
+    name: "極光煙花慶典",
+    shortName: "極光煙花",
+    description: "全場施放絢麗極光煙花並觸發 30 秒「雙倍金幣狂熱」（免答題）！",
+    baseCost: 12000,
+    costMultiplier: 1.45,
+    requiresQuiz: false,
+    icon: "firework",
+  },
+  {
+    id: "empireStar",
+    name: "鑄造帝國榮譽星章 ★",
+    shortName: "帝國星章",
+    description: "通關後專屬終極消耗！答對高階挑戰題為皇宮紀念碑永久疊加 1 顆金星 ★！",
+    baseCost: 95000,
+    costMultiplier: 1.85,
+    requiresQuiz: true,
+    requiresVictory: true,
+    icon: "star",
+  },
+];
+
+export function getShopItemCost(item: ShopItemDef, currentLevel: number): number {
+  const raw = item.baseCost * Math.pow(item.costMultiplier, currentLevel);
+  if (raw < 1000) return Math.round(raw / 10) * 10;
+  if (raw < 10000) return Math.round(raw / 50) * 50;
+  return Math.round(raw / 500) * 500;
+}
+
+export const SAVE_KEY_PREFIX = "geo_ice_factory_v3_";
