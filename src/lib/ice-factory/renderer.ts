@@ -80,6 +80,11 @@ export interface RenderZoneState {
   inputBuffer: number;
   counterStock: number;
   cashPile: number;
+  cashFull: boolean;
+  nodeHp: number;
+  nodeMaxHp: number;
+  nodeRespawn: number;
+  nodeHitFlash: number;
 }
 
 export interface RenderSceneState {
@@ -87,6 +92,7 @@ export interface RenderSceneState {
   cash: number;
   unlocked: Set<UpgradeId>;
   weaponLevel: WeaponLevel;
+  empireStars: number;
   feverRemaining: number;
   player: {
     wx: number;
@@ -96,6 +102,8 @@ export interface RenderSceneState {
     facing: number;
     carryingFish: number;
     carryingSteaks: number;
+    carryingZoneMat: number;
+    carryingZoneMatZone: ZoneNumber;
     swingPhase: number;
     walkCycle: number;
     activePadId: UpgradeId | null;
@@ -186,11 +194,11 @@ export function renderIceFactoryScene(
   // 5. Tilted Dark Isometric Upgrade Tiles
   drawUpgradePadTiles(ctx, iso, s);
 
-  // 6. Cash Brick Piles across all unlocked zones
+  // 6. Cash Brick Piles across all unlocked zones (+ amber "已滿!" alert when capped)
   for (const zs of s.zones) {
     if (zs.unlocked && zs.cashPile > 0) {
       const bricks = Math.min(18, Math.max(2, Math.ceil(zs.cashPile / Math.max(12, zs.def.basePrice * 0.7))));
-      drawCashPileOnFloor(ctx, iso, zs.def.cashX, zs.def.cashY, bricks);
+      drawCashPileOnFloor(ctx, iso, zs.def.cashX, zs.def.cashY, bricks, zs.cashFull, s.worldTime);
     }
   }
 
@@ -245,7 +253,7 @@ export function renderIceFactoryScene(
   // Villager Crowds (Row 1 top edge, Row 2 bottom snow plaza!)
   collectVillagerDrawables(drawables, ctx, iso, s);
 
-  // Counters & Distinct Stations for every unlocked zone!
+  // Counters, Distinct Stations, & Interactive Resource Nodes for every unlocked zone!
   for (const zs of s.zones) {
     if (!zs.unlocked) continue;
     const d = zs.def;
@@ -263,14 +271,20 @@ export function renderIceFactoryScene(
         depth: d.stationX + d.stationY,
         draw: () => drawThemedStation(ctx, iso, zs, s.worldTime),
       });
+      if (d.resourceX != null && d.resourceY != null) {
+        drawables.push({
+          depth: d.resourceX + d.resourceY,
+          draw: () => drawZoneResourceNode(ctx, iso, zs, s.worldTime),
+        });
+      }
     }
   }
 
-  // Grand Empire Victory Monument in Zone 8
+  // Grand Empire Victory Monument in Zone 8 (with glowing Golden Empire Stars!)
   if (s.unlocked.has("grandFinish")) {
     drawables.push({
       depth: 24.4 + 12.7,
-      draw: () => drawVictoryMonument(ctx, iso, 24.4, 12.7, s.worldTime),
+      draw: () => drawVictoryMonument(ctx, iso, 24.4, 12.7, s.worldTime, s.empireStars),
     });
   }
 
@@ -1328,7 +1342,106 @@ function drawThemedStation(ctx: CanvasRenderingContext2D, iso: IsoFn, zs: Render
   ctx.restore();
 }
 
-function drawVictoryMonument(ctx: CanvasRenderingContext2D, iso: IsoFn, wx: number, wy: number, worldTime: number) {
+function drawZoneResourceNode(ctx: CanvasRenderingContext2D, iso: IsoFn, zs: RenderZoneState, worldTime: number) {
+  const d = zs.def;
+  if (d.resourceX == null || d.resourceY == null) return;
+  const p = iso(d.resourceX, d.resourceY);
+  const col = d.resourceColor ?? "#38bdf8";
+  const core = d.resourceCoreColor ?? "#0369a1";
+
+  ctx.save();
+  // Respawning state: faint dashed circle + regenerate ring
+  if (zs.nodeRespawn > 0) {
+    const prog = Math.max(0, 1 - zs.nodeRespawn / 2.2);
+    ctx.strokeStyle = "rgba(255,255,255,0.45)";
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.ellipse(p.x, p.y + 2, 22, 12, 0, 0, Math.PI * 2);
+    ctx.stroke();
+
+    ctx.strokeStyle = col;
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.arc(p.x, p.y - 6, 14, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * prog);
+    ctx.stroke();
+    ctx.restore();
+    return;
+  }
+
+  const pulse = 0.5 + 0.5 * Math.sin(worldTime * 4.5 + d.id);
+  const flash = zs.nodeHitFlash > 0;
+
+  // Glowing ground ring showing it's breakable!
+  ctx.fillStyle = `${col}33`;
+  ctx.strokeStyle = col;
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.ellipse(p.x, p.y + 4, 28 + pulse * 3, 15 + pulse * 1.5, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  // Cel-shaded 3-shard faceted crystal/resource cluster!
+  const drawShard = (ox: number, oy: number, w: number, h: number, fill: string) => {
+    ctx.fillStyle = flash ? "#ffffff" : fill;
+    ctx.strokeStyle = INK;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(p.x + ox, p.y + oy - h);
+    ctx.lineTo(p.x + ox + w, p.y + oy - h * 0.35);
+    ctx.lineTo(p.x + ox + w * 0.72, p.y + oy);
+    ctx.lineTo(p.x + ox - w * 0.72, p.y + oy);
+    ctx.lineTo(p.x + ox - w, p.y + oy - h * 0.35);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // Specular highlight bevel
+    ctx.fillStyle = "rgba(255,255,255,0.5)";
+    ctx.beginPath();
+    ctx.moveTo(p.x + ox, p.y + oy - h + 3);
+    ctx.lineTo(p.x + ox - w * 0.55, p.y + oy - h * 0.35);
+    ctx.lineTo(p.x + ox, p.y + oy - h * 0.2);
+    ctx.closePath();
+    ctx.fill();
+  };
+
+  drawShard(-13, 2, 12, 24, core);
+  drawShard(14, 3, 11, 21, core);
+  drawShard(0, 5, 16, 34, col);
+
+  // HP bar when chipped
+  if (zs.nodeHp < zs.nodeMaxHp) {
+    const ratio = Math.max(0, zs.nodeHp / Math.max(1, zs.nodeMaxHp));
+    ctx.fillStyle = "rgba(15, 23, 42, 0.85)";
+    ctx.beginPath();
+    ctx.roundRect(p.x - 24, p.y - 44, 48, 7, 3);
+    ctx.fill();
+    ctx.fillStyle = col;
+    ctx.beginPath();
+    ctx.roundRect(p.x - 22.5, p.y - 42.5, 45 * ratio, 4, 2);
+    ctx.fill();
+  }
+
+  // Crisp interactive label
+  ctx.fillStyle = "rgba(18, 26, 38, 0.86)";
+  ctx.beginPath();
+  ctx.roundRect(p.x - 42, p.y + 12, 84, 18, 6);
+  ctx.fill();
+  ctx.font = "bold 10px 'Noto Sans TC', system-ui, sans-serif";
+  ctx.fillStyle = "#f8fafc";
+  ctx.textAlign = "center";
+  ctx.fillText(`⛏ ${d.resourceName ?? "採集"}`, p.x, p.y + 24);
+  ctx.restore();
+}
+
+function drawVictoryMonument(
+  ctx: CanvasRenderingContext2D,
+  iso: IsoFn,
+  wx: number,
+  wy: number,
+  worldTime: number,
+  empireStars: number
+) {
   const p = iso(wx, wy);
   const glow = 0.5 + 0.5 * Math.sin(worldTime * 4);
   ctx.fillStyle = `rgba(250, 204, 21, ${0.3 + glow * 0.22})`;
@@ -1345,6 +1458,23 @@ function drawVictoryMonument(ctx: CanvasRenderingContext2D, iso: IsoFn, wx: numb
   ctx.font = "28px sans-serif";
   ctx.textAlign = "center";
   ctx.fillText("🏆", p.x, p.y - 20);
+
+  if (empireStars > 0) {
+    const floatY = Math.sin(worldTime * 3.5) * 4;
+    ctx.save();
+    ctx.fillStyle = "rgba(18, 26, 38, 0.9)";
+    ctx.beginPath();
+    ctx.roundRect(p.x - 38, p.y - 84 + floatY, 76, 22, 11);
+    ctx.fill();
+    ctx.strokeStyle = "#facc15";
+    ctx.lineWidth = 1.8;
+    ctx.stroke();
+    ctx.font = "bold 12px 'Noto Sans TC', system-ui, sans-serif";
+    ctx.fillStyle = "#fde047";
+    ctx.textAlign = "center";
+    ctx.fillText(`★ 帝國 ×${empireStars}`, p.x, p.y - 69 + floatY);
+    ctx.restore();
+  }
 }
 
 // ==================== ICE, FISH, PRODUCTS & CASH ====================
@@ -1597,10 +1727,35 @@ function drawCashBrick(ctx: CanvasRenderingContext2D, x: number, y: number, w = 
   ctx.fillRect(x - 3.5, y - h / 2 - 2, 7, h + 1);
 }
 
-function drawCashPileOnFloor(ctx: CanvasRenderingContext2D, iso: IsoFn, wx: number, wy: number, count: number) {
+function drawCashPileOnFloor(
+  ctx: CanvasRenderingContext2D,
+  iso: IsoFn,
+  wx: number,
+  wy: number,
+  count: number,
+  cashFull = false,
+  worldTime = 0
+) {
   const p = iso(wx, wy);
   for (let i = 0; i < count; i += 1) {
     drawCashBrick(ctx, p.x - 10 + (i % 2) * 20, p.y - Math.floor(i / 2) * 5.2, 20, 6.5);
+  }
+  if (cashFull) {
+    const bounce = Math.sin(worldTime * 6) * 3;
+    const topY = p.y - Math.ceil(count / 2) * 5.2 - 18 + bounce;
+    ctx.save();
+    ctx.fillStyle = "#f59e0b";
+    ctx.strokeStyle = INK;
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.roundRect(p.x - 24, topY - 12, 48, 18, 6);
+    ctx.fill();
+    ctx.stroke();
+    ctx.font = "bold 10px 'Noto Sans TC', system-ui, sans-serif";
+    ctx.fillStyle = "#0f172a";
+    ctx.textAlign = "center";
+    ctx.fillText("已滿收錢!", p.x, topY + 1);
+    ctx.restore();
   }
 }
 
@@ -1674,7 +1829,7 @@ function drawProtagonist(ctx: CanvasRenderingContext2D, iso: IsoFn, s: RenderSce
   ctx.ellipse(p.x, p.y + 4, 16, 8.5, 0, 0, Math.PI * 2);
   ctx.fill();
 
-  // Back carry stack (fish / steaks / towering green cash bricks!)
+  // Back carry stack (fish / steaks / specialty zone crystals / towering green cash bricks!)
   const backX = p.x - pl.facing * 15;
   let stackY = p.y - 16 - bob;
   for (let i = 0; i < pl.carryingFish; i += 1) {
@@ -1685,7 +1840,26 @@ function drawProtagonist(ctx: CanvasRenderingContext2D, iso: IsoFn, s: RenderSce
     drawProductItem(ctx, { x: backX + sway * (i * 0.08), y: stackY }, "steak", 0.95, false);
     stackY -= 7;
   }
-  if (pl.carryingFish === 0 && pl.carryingSteaks === 0 && s.cash >= 25) {
+  if (pl.carryingZoneMat > 0) {
+    const matZone = s.zones[pl.carryingZoneMatZone - 1]?.def;
+    const matCol = matZone?.resourceColor ?? "#38bdf8";
+    for (let i = 0; i < pl.carryingZoneMat; i += 1) {
+      const mx = backX + sway * (i * 0.09);
+      ctx.fillStyle = matCol;
+      ctx.strokeStyle = INK;
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(mx, stackY - 7);
+      ctx.lineTo(mx + 7, stackY);
+      ctx.lineTo(mx, stackY + 6);
+      ctx.lineTo(mx - 7, stackY);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      stackY -= 8.5;
+    }
+  }
+  if (pl.carryingFish === 0 && pl.carryingSteaks === 0 && pl.carryingZoneMat === 0 && s.cash >= 25) {
     const bills = Math.min(26, Math.max(2, Math.floor(Math.log2(s.cash / 15) * 3.2)));
     for (let i = 0; i < bills; i += 1) {
       drawCashBrick(ctx, backX + sway * (i * 0.12), stackY, 20, 6);

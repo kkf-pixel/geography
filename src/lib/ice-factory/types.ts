@@ -137,6 +137,13 @@ export type ZoneDef = {
   floorBot: string;
   basePrice: number;
   megaPrice: number;
+  /** Interactive harvestable resource node inside Zones 2-8 */
+  resourceName?: string;
+  resourceColor?: string;
+  resourceCoreColor?: string;
+  resourceHp?: number;
+  resourceX?: number;
+  resourceY?: number;
   unlockUpgrade?: UpgradeId;
   autoUpgrade?: UpgradeId;
   megaUpgrade?: UpgradeId;
@@ -165,6 +172,28 @@ export type MissedRecord = {
   explanation: string;
 };
 
+export type ShopItemId =
+  | "weaponForge"
+  | "snowBoots"
+  | "workerCrew"
+  | "brandBoost"
+  | "auroraShow"
+  | "empireStar";
+
+export type ShopItemDef = {
+  id: ShopItemId;
+  name: string;
+  shortName: string;
+  description: string;
+  baseCost: number;
+  costMultiplier: number;
+  requiresQuiz: boolean;
+  requiresVictory?: boolean;
+  icon: "sword" | "boots" | "crew" | "brand" | "firework" | "star";
+};
+
+export type ShopLevels = Record<ShopItemId, number>;
+
 export type ActiveQuizTrigger =
   | {
       kind: "upgrade";
@@ -177,6 +206,14 @@ export type ActiveQuizTrigger =
       nextWeapon: WeaponTier | null; // null => max level fever bonus
       question: QuizQuestion;
       shuffledOptions: { text: string; originalIndex: number }[];
+    }
+  | {
+      kind: "shop";
+      shopItem: ShopItemDef;
+      cost: number;
+      nextLevel: number;
+      question: QuizQuestion;
+      shuffledOptions: { text: string; originalIndex: number }[];
     };
 
 export type HudSnapshot = {
@@ -184,6 +221,8 @@ export type HudSnapshot = {
   carryingFish: number;
   carryingSteaks: number;
   carryingSoups: number;
+  carryingZoneMat: number;
+  carryingZoneMatName: string;
   carryingCash: number;
   carryCap: number;
   weaponLevel: WeaponLevel;
@@ -193,6 +232,7 @@ export type HudSnapshot = {
   unlockedZones: ZoneNumber[];
   currentZone: ZoneNumber;
   zoneCashWaiting: Partial<Record<ZoneNumber, number>>;
+  zoneCashFull: Partial<Record<ZoneNumber, boolean>>;
   victoryReached: boolean;
   feverRemaining: number;
   crateActive: boolean;
@@ -201,15 +241,22 @@ export type HudSnapshot = {
   correctCount: number;
   wrongCount: number;
   elapsedSec: number;
+  shopLevels: ShopLevels;
+  empireStars: number;
+  prestigeCount: number;
+  canAffordShopItem: boolean;
 };
 
 export type SavedGameProgress = {
-  version: 2;
+  version: 3;
   grade: GradeId;
   selectedUnits: UnitNumber[];
   cash: number;
   unlocked: UpgradeId[];
   weaponLevel: WeaponLevel;
+  shopLevels: ShopLevels;
+  empireStars: number;
+  prestigeCount: number;
   correctCount: number;
   wrongCount: number;
   elapsedSec: number;
